@@ -1,0 +1,30 @@
+cff-version: 1.2.0
+message: "If you use Mind OS in research or teaching, please cite it as below."
+title: Mind OS
+abstract: >-
+  Experimental 64-bit operating system written from scratch in Rust: its own
+  UEFI bootloader, a no_std kernel running in Ring 0, FAT16/32 and exFAT with
+  write support, read-only NTFS, ATA/AHCI/NVMe block drivers, a from-scratch
+  USB stack (UHCI/EHCI/xHCI) with HID and mass-storage support, and HID over
+  I2C touchpads.
+authors:
+  - family-names: Diakun
+    given-names: Andrii
+    orcid: "https://orcid.org/0009-0001-5573-1885"
+type: software
+license: GPL-3.0-only
+repository-code: "https://github.com/AndriiDiakun/mind_os"
+url: "https://github.com/AndriiDiakun/mind_os"
+version: 0.1.0
+date-released: 2026-12-01
+keywords:
+  - operating system
+  - osdev
+  - uefi
+  - rust
+  - no_std
+  - x86_64
+  - kernel
+  - fat32
+  - usb
+  - i2c

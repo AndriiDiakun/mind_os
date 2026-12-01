@@ -1,0 +1,96 @@
+use alloc::vec;
+use alloc::vec::Vec;
+use crate::kernel::drivers::block::BlockDevice;
+use crate::kernel::fs::FsError;
+use super::attr;
+use super::boot::Boot;
+use super::record;
+use super::runlist::{self, Run};
+
+pub struct Mft {
+    pub record_size: u32,
+    pub cluster_size: u32,
+    pub data_size: u64,
+    runs: Vec<Run>,
+    resident: Option<Vec<u8>>,
+}
+
+impl Mft {
+    pub fn open(drive: &dyn BlockDevice, part_start: u32, boot: &Boot) -> Result<Self, FsError> {
+        if boot.mft_record_size % 512 != 0 {
+            return Err(FsError::UnsupportedFeature);
+        }
+        let byte_offset = boot
+            .mft_lcn
+            .checked_mul(boot.cluster_size as u64)
+            .ok_or(FsError::Corrupt)?;
+        let absolute = part_start as u64 * 512 + byte_offset;
+        if absolute % 512 != 0 {
+            return Err(FsError::Corrupt);
+        }
+        let sector = absolute / 512;
+        let count = boot.mft_record_size / 512;
+        if sector + count as u64 > u32::MAX as u64 {
+            return Err(FsError::UnsupportedFeature);
+        }
+        let mut raw = vec![0u8; boot.mft_record_size as usize];
+        drive.read_sectors(sector as u32, count, &mut raw)?;
+        let record = record::parse(&mut raw, boot.bytes_per_sector)?;
+        let data = attr::data(&record).ok_or(FsError::Corrupt)?;
+        if let Some(non_resident) = &data.non_resident {
+            Ok(Self {
+                record_size: boot.mft_record_size,
+                cluster_size: boot.cluster_size,
+                data_size: non_resident.data_size,
+                runs: non_resident.runs.clone(),
+                resident: None,
+            })
+        } else if let Some(value) = &data.resident {
+            Ok(Self {
+                record_size: boot.mft_record_size,
+                cluster_size: boot.cluster_size,
+                data_size: value.len() as u64,
+                runs: Vec::new(),
+                resident: Some(value.clone()),
+            })
+        } else {
+            Err(FsError::Corrupt)
+        }
+    }
+
+    pub fn read_record(
+        &self,
+        drive: &dyn BlockDevice,
+        part_start: u32,
+        number: u64,
+    ) -> Result<Vec<u8>, FsError> {
+        let offset = number
+            .checked_mul(self.record_size as u64)
+            .ok_or(FsError::Corrupt)?;
+        if offset >= self.data_size {
+            return Err(FsError::NotFound);
+        }
+        let mut buf = vec![0u8; self.record_size as usize];
+        if let Some(resident) = &self.resident {
+            let end = offset + buf.len() as u64;
+            if end > resident.len() as u64 {
+                return Err(FsError::Corrupt);
+            }
+            buf.copy_from_slice(&resident[offset as usize..end as usize]);
+        } else {
+            let got = runlist::read_at(
+                drive,
+                part_start,
+                self.cluster_size,
+                &self.runs,
+                offset,
+                self.data_size,
+                &mut buf,
+            )?;
+            if got < buf.len() {
+                return Err(FsError::Corrupt);
+            }
+        }
+        Ok(buf)
+    }
+}

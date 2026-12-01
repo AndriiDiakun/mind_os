@@ -1,0 +1,30 @@
+[package]
+name = "mind_os"
+version = "0.1.0"
+edition = "2021"
+description = "Experimental x86_64 operating system written from scratch in Rust: UEFI boot, own kernel, FAT16/32 and exFAT with write support, read-only NTFS, AHCI/NVMe, and a USB stack (UHCI/EHCI/xHCI)"
+license = "GPL-3.0-only"
+repository = "https://github.com/AndriiDiakun/mind_os"
+readme = "README.md"
+keywords = ["osdev", "uefi", "kernel", "no-std", "x86-64"]
+categories = ["no-std", "os"]
+
+[dependencies]
+uefi = "0.22.0"
+log = "0.4.27"
+x86_64 = { version = "0.14", default-features = false, features = ["instructions", "abi_x86_interrupt"] }
+embedded-graphics = "0.8.2"
+u8g2-fonts = { version = "0.8.0", features = ["embedded_graphics_textstyle"] }
+
+[[bin]]
+name = "mind_os"
+path = "src/main.rs"
+test = false
+bench = false
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+

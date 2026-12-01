@@ -1,0 +1,30 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install pinned toolchain from rust-toolchain.toml
+        run: rustup show
+
+      - name: Add UEFI target
+        run: rustup target add x86_64-unknown-uefi
+
+      - name: Build kernel (release)
+        run: cargo build --release
+
+      - name: Verify the EFI binary exists
+        run: test -f target/x86_64-unknown-uefi/release/mind_os.efi
+
+      - name: Python tooling tests
+        run: |
+          python3 -m pip install --upgrade pip pytest
+          python3 -m pytest tests -q

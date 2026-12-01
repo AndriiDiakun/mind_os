@@ -1,0 +1,51 @@
+Mind OS
+Copyright (C) 2026 Andrii Diakun
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, version 3 of the License only.
+
+This program is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+The full licence text is in the LICENSE file.
+
+Attribution
+-----------
+
+Redistributing this software or a modified version of it means keeping this
+notice, the LICENSE file and the copyright line above. The boot screen shows
+
+    Mind OS 0.1.0 | GPL-3.0-only | (C) 2026 Andrii Diakun
+
+and the terminal command `about` prints the same legal notice, together with
+the source location and the no-warranty statement.
+
+Names and marks
+---------------
+
+The name "Mind OS", the project logo and the interface concepts in
+docs/concepts/ are not licensed under the GPL and remain the property of the
+author. A modified version may be distributed under the GPL, but it must not be
+presented as the original project or use the name "Mind OS" as its own.
+
+`mind_os` is the technical identifier of the same project: the repository, the
+crate and the EFI binary. It is not a second name and does not weaken the mark.
+
+Third-party components
+----------------------
+
+The kernel links the following crates. Their licences are compatible with the
+GPL version 3; the full texts ship with the crates.
+
+    uefi, uefi-raw, uefi-macros, uefi-services   MPL-2.0
+    x86_64, bit_field                            MIT OR Apache-2.0
+    embedded-graphics, log, bitflags             MIT OR Apache-2.0
+    u8g2-fonts                                   MIT OR Apache-2.0
+
+The bitmap fonts rendered by u8g2-fonts come from the u8g2 project and are
+distributed under the BSD licence of that project.
+
+Documentation, screenshots and concepts are licensed separately, under
+CC BY 4.0 — see LICENSES.md.

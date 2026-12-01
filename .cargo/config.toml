@@ -1,0 +1,7 @@
+[build]
+target = "x86_64-unknown-uefi"
+
+# Optional: `cargo run` needs a local QEMU + OVMF path and is Windows-specific.
+# The supported way to boot the image is: python run.py --run
+# [target.x86_64-unknown-uefi]
+# runner = "C:\\path\\to\\qemu-system-x86_64.exe -bios C:\\path\\to\\OVMF.fd -drive format=raw,file=target/mindos_fat32.img"
