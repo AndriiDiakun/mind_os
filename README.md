@@ -137,7 +137,7 @@ production system, not a distribution.
 
 > **Mind OS** is the name of the system; `mind_os` is the repository, crate and binary name.
 
-Mind OS is designed and written from scratch by **Andrii Diakun (Андрій Дякун)**.
+Mind OS is designed and written from scratch by **Andrii Diakun (Андрій Дякун)** — AI Architect & Independent AI Researcher.
 
 ## Why Mind OS is written in Rust
 

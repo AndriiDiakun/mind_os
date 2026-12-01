@@ -1,0 +1,87 @@
+name: Hardware report
+description: How Mind OS boots and behaves on a specific machine
+title: "[hardware] "
+labels: ["hardware"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing Mind OS on real hardware. One report per machine keeps the results comparable.
+        Logs matter more than prose: `BOOT.LOG` and `MINDOS.LOG` are written back to the boot stick.
+  - type: input
+    id: machine
+    attributes:
+      label: Machine
+      description: Vendor and model, or motherboard plus CPU if it is a self-built desktop.
+      placeholder: ASUS Q505U / MSI B560M-A Pro + Core i5-11400
+    validations:
+      required: true
+  - type: input
+    id: cpu
+    attributes:
+      label: CPU
+      description: Model and thread count as shown by `cpu` or the dashboard.
+      placeholder: Intel Core i5-11400, 12 threads
+    validations:
+      required: true
+  - type: input
+    id: ram
+    attributes:
+      label: RAM
+      description: Installed memory as detected by `mem`.
+      placeholder: 16 GiB
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: Firmware
+      description: UEFI vendor and version, CSM/Legacy state, Secure Boot state.
+      placeholder: AMI 1.80, CSM off, Secure Boot off
+    validations:
+      required: true
+  - type: dropdown
+    id: boot
+    attributes:
+      label: How it was booted
+      options:
+        - USB stick, FAT32, EFI/BOOT/BOOTX64.EFI
+        - USB stick, written from mindos_usb.img
+        - Internal disk ESP, installed with install
+        - QEMU/OVMF
+    validations:
+      required: true
+  - type: checkboxes
+    id: works
+    attributes:
+      label: What worked
+      options:
+        - label: Boot screen and dashboard
+        - label: Keyboard
+        - label: Mouse or touchpad
+        - label: USB stick read and write
+        - label: Internal disk detected and readable
+        - label: Log written back to the boot stick
+  - type: textarea
+    id: fails
+    attributes:
+      label: What failed
+      description: Command, expected result, actual result. Include the exact message if one appeared.
+      placeholder: |
+        drives shows 3 partitions, but drive B 2 returns NoFileSystem
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Paste the tail of BOOT.LOG or MINDOS.LOG, and attach photos of the screen if the system hung.
+      render: text
+  - type: input
+    id: build
+    attributes:
+      label: Build
+      description: The hash shown on the boot screen or by info.
+      placeholder: 491551a
+    validations:
+      required: true

@@ -133,7 +133,7 @@ production-система і не дистрибутив.
 
 > **Mind OS** — назва системи; `mind_os` — назва репозиторію, крейта й бінарника.
 
-Mind OS проєктує і пише з нуля **Андрій Дякун (Andrii Diakun)**.
+Mind OS проєктує і пише з нуля **Андрій Дякун (Andrii Diakun)** — AI Architect & Independent AI Researcher.
 
 ## Чому Mind OS написана на Rust
 
