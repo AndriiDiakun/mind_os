@@ -71,17 +71,10 @@ mod kernel {
             }
         }
 
-        #[path = "../../../src/kernel/fs/entry.rs"]
-        pub mod entry;
-
-        #[path = "../../../src/kernel/fs/unicode.rs"]
-        pub mod unicode;
-
-        #[path = "../../../src/kernel/fs/volume.rs"]
-        pub mod volume;
-
-        #[path = "../../../src/kernel/fs/ntfs/mod.rs"]
-        pub mod ntfs;
+        pub use crate::entry_impl as entry;
+        pub use crate::ntfs_impl as ntfs;
+        pub use crate::unicode_impl as unicode;
+        pub use crate::volume_impl as volume;
     }
 
     pub mod utils {
@@ -90,6 +83,18 @@ mod kernel {
         }
     }
 }
+
+#[path = "../src/kernel/fs/entry.rs"]
+pub mod entry_impl;
+
+#[path = "../src/kernel/fs/ntfs/mod.rs"]
+pub mod ntfs_impl;
+
+#[path = "../src/kernel/fs/unicode.rs"]
+pub mod unicode_impl;
+
+#[path = "../src/kernel/fs/volume.rs"]
+pub mod volume_impl;
 
 #[cfg(test)]
 mod tests {
