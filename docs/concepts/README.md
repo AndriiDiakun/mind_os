@@ -14,7 +14,7 @@ manager, no taskbar and no application framework.
 Why publish them at all: they show where the project is heading, and they are honest about being
 unbuilt. They are never used in place of real screenshots — see
 [`../screenshots/`](../screenshots/). The direction behind `desktop-concept.jpg` is described in
-[`../VISION.md`](../VISION.md).
+[`../mind-os-vision-en.md`](../mind-os-vision-en.md).
 
 If any of these images end up in a post, article or slide, keep the caption "concept — not
 implemented". A concept presented as a working screenshot is the fastest way to lose the trust

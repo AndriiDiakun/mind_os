@@ -117,7 +117,7 @@ This is not Windows with a built-in assistant. The idea is that the command "con
 Mind OS" restores the whole working context: open tasks, recent decisions, related material and
 the current state of the project, instead of merely launching a set of programs.
 
-Read more in [docs/VISION.md](docs/VISION.md).
+Read more in the vision: [English](docs/mind-os-vision-en.md), [Українська](docs/mind-os-vision-uk.md).
 
 ## What Mind OS is today
 
@@ -436,7 +436,7 @@ contributions properly. Bug reports, hardware logs and ideas in Issues are the u
 
 ## Documentation
 
-- [docs/VISION.md](docs/VISION.md) — the direction and what it requires.
+- The vision: [English](docs/mind-os-vision-en.md), [Українська](docs/mind-os-vision-uk.md) - the direction and what it requires.
 - [docs/INTERNALS.md](docs/INTERNALS.md) — architecture, modules, and how to build and read a log from real hardware.
 - [docs/concepts/](docs/concepts/) — UI studies marked as concepts.
 - [NOTICE](NOTICE), [LICENSES.md](LICENSES.md), [CITATION.cff](CITATION.cff) — attribution, image
