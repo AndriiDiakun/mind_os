@@ -1,6 +1,6 @@
 {
   "title": "Mind OS: an AI-native operating system in Rust with an integrated LLM inference engine",
-  "description": "<p><strong>Mind OS</strong> is an experimental 64-bit operating system written from scratch in Rust by <strong>Andrii Diakun</strong> (AI Architect &amp; Independent AI Researcher, ORCID 0009-0001-5573-1885). Its own UEFI loader boots a <code>no_std</code> kernel with SMP, Ring 3 processes, capabilities and preemptive multitasking; it owns FAT16/32 and exFAT with write support, read-only NTFS, ATA/AHCI/NVMe and a from-scratch USB stack (UHCI/OHCI/EHCI/xHCI). <strong>MindLM</strong>, the author's own <code>no_std</code> inference engine, runs GGUF language models inside a Ring 3 process with zero-copy weights and AVX2 kernels: Qwen2.5-Coder-0.5B-Instruct Q4_K_M answers at about 30 tokens per second on one core of a desktop CPU without a GPU, on a machine with no other operating system underneath.</p><p>1.0.0 is the first citable release: source code, documentation, measured numbers and a reproducible QEMU bench.</p>",
+  "description": "<p><strong>Mind OS</strong> is an experimental 64-bit operating system written from scratch in Rust by <strong>Andrii Diakun</strong> (AI Architect &amp; Independent AI Researcher, <a href=\"https://orcid.org/0009-0001-5573-1885\">ORCID 0009-0001-5573-1885</a>). Its own UEFI loader boots a <code>no_std</code> kernel with SMP, Ring 3 processes, capabilities and preemptive multitasking; it owns FAT16/32 and exFAT with write support, read-only NTFS, ATA/AHCI/NVMe and a from-scratch USB stack (UHCI/OHCI/EHCI/xHCI). <strong>MindLM</strong>, the author's own <code>no_std</code> inference engine, runs GGUF language models inside a Ring 3 process with zero-copy weights, AVX2 and 8-bit integer kernels, grouped-KV attention with a compact 16-bit cache and vectorized softmax; Qwen2.5-Coder-0.5B-Instruct Q4_K_M answers at about 30 tokens per second on one core of a desktop CPU without a GPU, on a machine with no other operating system underneath.</p><p>1.0.0 is the first citable release: source code, documentation, measured numbers and a reproducible QEMU bench. It includes a technical report and a reproducible single-core evaluation of the integrated inference runtime; see the <a href=\"https://github.com/AndriiDiakun/mind_os/blob/main/docs/PAPER.md\">technical report</a>, <a href=\"https://github.com/AndriiDiakun/mind_os/blob/main/docs/MEASUREMENTS.md\">measurements</a>, <a href=\"https://github.com/AndriiDiakun/mind_os/blob/main/docs/REPRODUCE.md\">reproduction guide</a>, <a href=\"https://github.com/AndriiDiakun/mind_os/blob/main/docs/mind-os-vision-en.md\">vision</a> and <a href=\"https://github.com/AndriiDiakun/mind_os/blob/main/README.md\">README</a>. The work is an implementation and empirical study, not a new inference algorithm, and is not peer-reviewed.</p><p>Code and documentation are licensed under GPL-3.0-only; the technical report and screenshots/photos are CC BY 4.0. Repository: <a href=\"https://github.com/AndriiDiakun/mind_os\">github.com/AndriiDiakun/mind_os</a>.</p>",
   "creators": [
     {
       "name": "Diakun, Andrii",
@@ -14,6 +14,9 @@
   "version": "1.0.0",
   "language": "eng",
   "keywords": [
+    "Mind OS",
+    "MindLM",
+    "Andrii Diakun",
     "operating system",
     "AI-native",
     "bare metal",
@@ -25,6 +28,7 @@
     "Ring 3",
     "FAT32",
     "exFAT",
+    "NTFS",
     "NVMe",
     "USB",
     "large language models",
