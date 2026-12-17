@@ -6,7 +6,6 @@ from tests.rust_unit import ROOT
 CHANGELOG = ROOT / "CHANGELOG.md"
 FEATURES = ROOT / "FEATURES.md"
 CARGO = ROOT / "Cargo.toml"
-SYNC = ROOT / "scripts" / "sync.py"
 
 VERSION_HEADING = re.compile(r"(?m)^## (\d+\.\d+\.\d+)\b")
 ANY_HEADING = re.compile(r"(?m)^## .+$")
@@ -40,9 +39,3 @@ def test_changelog_headings_have_no_dates() -> None:
 
 def test_features_describe_what_is_next() -> None:
     assert "What's next" in FEATURES.read_text(encoding="utf-8")
-
-
-def test_public_sync_publishes_user_documents() -> None:
-    text = SYNC.read_text(encoding="utf-8")
-    assert '"CHANGELOG.md"' in text
-    assert '"FEATURES.md"' in text

@@ -79,7 +79,6 @@ fn build_user_programs(out_dir: &str) {
         .current_dir(&user_dir)
         .arg("build")
         .arg("--release")
-        .arg("--offline")
         .arg("--manifest-path")
         .arg("Cargo.toml")
         .arg("--target-dir")
