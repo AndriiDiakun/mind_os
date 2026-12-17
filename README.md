@@ -29,7 +29,7 @@ One file on a FAT32 stick — and a computer with no installed operating system 
   <img src="docs/screenshots/bare-metal-three-machines.jpg" width="100%" alt="Three real machines running Mind OS: a Core i5-11400 desktop, a MacBook Pro Late 2011 and an ASUS laptop at the boot screen">
 </p>
 
-*The same build on three real machines: a Core i5-11400 desktop, a MacBook Pro Late 2011 on a Core i7-2760QM and an ASUS laptop at the boot screen. No QEMU here. [Development videos →](https://www.youtube.com/playlist?list=PLUFBlmCNsGoo)*
+*Mind OS 0.1.0 on three real machines: a Core i5-11400 desktop, a MacBook Pro Late 2011 on a Core i7-2760QM and an ASUS laptop at the boot screen, as proof that the system boots on real hardware. No QEMU here. [Development videos →](https://www.youtube.com/playlist?list=PLUFBlmCNsGoo)*
 
 ## What you can do with it today
 

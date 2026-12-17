@@ -29,7 +29,7 @@
   <img src="docs/screenshots/bare-metal-three-machines.jpg" width="100%" alt="Три реальні машини з Mind OS: десктоп Core i5-11400, MacBook Pro Late 2011 і ноутбук ASUS на бут-екрані">
 </p>
 
-*Той самий білд на трьох справжніх машинах: десктоп на Core i5-11400, MacBook Pro Late 2011 на Core i7-2760QM і ноутбук ASUS на бут-екрані. QEMU тут немає. [Відео розробки →](https://www.youtube.com/playlist?list=PLUFBlmCNsGoo)*
+*Mind OS 0.1.0 на трьох справжніх машинах: десктоп на Core i5-11400, MacBook Pro Late 2011 на Core i7-2760QM і ноутбук ASUS на бут-екрані, як доказ працездатності системи на реальному залізі. QEMU тут немає. [Відео розробки →](https://www.youtube.com/playlist?list=PLUFBlmCNsGoo)*
 
 ## Що вже можна робити
 
