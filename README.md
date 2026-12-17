@@ -7,13 +7,15 @@
   <img src="https://img.shields.io/badge/no__std-yes-green" alt="no_std">
 </p>
 
-**An experimental 64-bit operating system written from scratch in Rust — own UEFI bootloader, own `no_std` kernel, FAT16/32 and exFAT with write support, read-only NTFS, ATA/AHCI/NVMe drivers, own USB stack (UHCI / OHCI / EHCI / xHCI), HID over I2C touchpads and a text shell.**
+**An experimental 64-bit operating system written from scratch in Rust — own UEFI bootloader, own `no_std` kernel, FAT16/32 and exFAT with write support, read-only NTFS, ATA/AHCI/NVMe drivers, own USB stack (UHCI / OHCI / EHCI / xHCI), HID over I2C touchpads, a text shell, and a from-scratch LLM inference engine that runs GGUF models on bare metal.**
 
 One file on a FAT32 stick — and a computer with no installed operating system boots into Mind OS: from that point the system works directly with the CPU, memory, storage and USB devices, with no Windows, Linux or any other OS underneath.
 
-**Status:** stage 1 — a bare-metal x86_64 kernel with a shell.
+**MindLM** is the language-model engine I wrote from scratch for this system: `no_std`, not a port of llama.cpp and no host OS underneath. It reads a GGUF file through Mind OS's own filesystems, maps the weights into a Ring 3 process with zero copies, and generates tokens with AVX2/FMA and integer 8-bit kernels while the kernel stays out of the picture.
 
-**Runs on:** any 64-bit x86 PC or Intel Mac with UEFI — one stick, no installer and no disk, ~10 MiB of RAM for the kernel and framebuffer.
+**Status:** v1.0.0 — a self-contained x86_64 OS: SMP, Ring 3 processes with capability-based rights, FAT16/32 and exFAT write with read-only NTFS, ATA/AHCI/NVMe, own USB stack with hot-plug, and local GGUF inference with MindLM.
+
+**Runs on:** any 64-bit x86 PC or Intel Mac with UEFI — one stick, no installer and no disk, ~10 MiB of RAM for the kernel and framebuffer (a model needs its own file size in RAM on top).
 
 > Українською: [README.uk.md](README.uk.md)
 
@@ -27,16 +29,18 @@ One file on a FAT32 stick — and a computer with no installed operating system 
   <img src="docs/screenshots/bare-metal-three-machines.jpg" width="100%" alt="Three real machines running Mind OS: a Core i5-11400 desktop, a MacBook Pro Late 2011 and an ASUS laptop at the boot screen">
 </p>
 
-*The same build on three real machines: a Core i5-11400 desktop, a MacBook Pro Late 2011 on a Core i7-2760QM and an ASUS laptop at the boot screen. No QEMU here. [2 minutes of video →](https://youtu.be/48rKAM8663I)*
+*The same build on three real machines: a Core i5-11400 desktop, a MacBook Pro Late 2011 on a Core i7-2760QM and an ASUS laptop at the boot screen. No QEMU here. [Development videos →](https://www.youtube.com/playlist?list=PLUFBlmCNsGoo)*
 
 ## What you can do with it today
 
-Mind OS is not a full OS yet, but it is already useful for:
+Mind OS is not a full OS yet, but it already does real work on real hardware — for example:
 
-- **Inventory a machine with no OS.** Boot the stick and the dashboard shows the CPU model and
-  thread count, RAM, firmware, build hash, every detected drive with its model and size, USB
-  controllers and devices, and the last boot events. `usb` adds ports, pipes and storage state;
-  `mem` shows physical RAM and the kernel heap; `cpu` shows the CPU brand.
+- **Inventory a machine with no OS.** Boot the stick into the recovery console (hold **F11** during
+  the boot animation, or run `reboot recovery` from the shell) and the dashboard shows the CPU
+  model and thread count, RAM, firmware, build hash, every detected drive with its model and size,
+  USB controllers and devices, and the last boot events. `usb` adds ports, pipes and storage state;
+  `mem` shows physical RAM and the kernel heap; `paging` shows the kernel page tables; `cpu` shows
+  the CPU brand.
 
 - **Check used hardware before you buy it.** Boot it and see whether the CPU and RAM are detected,
   whether the disks are found and readable, whether the USB ports, keyboard and trackpad respond.
@@ -45,8 +49,8 @@ Mind OS is not a full OS yet, but it is already useful for:
   `MINDOS.LOG` / `BOOT.LOG` back to it; `log`, `savelog` and the fault screen (register dump)
   turn "it just hangs" into something you can attach to a bug report.
 - **Read and edit text files on FAT and exFAT disks.** `ls`, `cd`, `pwd`, `cat`/`read` (with a pager for
-  large files), the built-in editor, `write`, `rm` and `mkdir` work on internal ATA/AHCI/NVMe disks and
-  USB sticks alike.
+  large files), the built-in editor, `write`, `rm`, `mkdir` and `rmdir` work on internal ATA/AHCI/NVMe
+  disks and USB sticks alike. `rm` deletes files, `rmdir` deletes empty folders.
   Paths can be nested (`cd docs/notes`, `ls D:\backup`, `mkdir a/b/c`); long names and Cyrillic
   names work; MBR and GPT are recognised. NTFS volumes are readable, not writable. `ls` always
   shows folders first, then files, each group in alphabetical order, laid out in up to three
@@ -58,6 +62,19 @@ Mind OS is not a full OS yet, but it is already useful for:
   or exFAT partition you explicitly choose — handy on a machine whose own OS will not start.
 - **Measure a drive instead of trusting the label.** `bench 64` reads 64 MiB from the current
   drive and prints MiB/s — useful for a used SSD, a suspicious USB stick or a "fast" SD card.
+- **Inspect and run a local AI model without another OS.** `gguf MODEL.GGUF` reads a GGUF header
+  through the same FAT/exFAT/NTFS/USB reader the shell uses — version, alignment, metadata,
+  tensor count, quantization types and the data section — and checks that every tensor lies
+  inside the file. `gguf MODEL.GGUF scan` streams the whole file and prints its CRC-32, so a
+  model copied to a stick can be verified on the spot. `chat qwen` maps the model into memory
+  and opens a small chat: questions and answers appear as indented `You:`/`AI:` turns, and the
+  answer streams directly in the transcript while it is generated. The model runs on **MindLM**,
+  the inference engine I wrote from scratch for this OS; the tested Qwen2.5-Coder-0.5B is 379 MiB, and
+  one core of a desktop i5 answers at about 30 tokens/s with ~0.3 s of prefill. The `.gguf` extension
+  can be omitted; inference runs in Ring 3, never in the kernel. While an answer is generated
+  only Esc is accepted: the first Esc stops it, the second ends the chat with a short goodbye;
+  Esc during loading cancels the load and frees the memory; `chat qwen -v` adds a muted
+  tokens-per-second line under each answer.
 - **Learn or teach what an OS actually is.** The whole system is one UEFI file about a megabyte
   and a readable Rust codebase: boot, interrupts, memory, FAT, AHCI/NVMe, USB, a text UI. It also
   runs in QEMU.
@@ -65,7 +82,7 @@ Mind OS is not a full OS yet, but it is already useful for:
   helps make Mind OS better for you and future users.
 
 <p align="center">
-  <img src="docs/screenshots/home-qemu.png" width="100%" alt="Boot dashboard: CPU, RAM, firmware, build, drives, USB state and recent events">
+  <img src="docs/screenshots/home-qemu.png" width="100%" alt="Recovery console dashboard: CPU, RAM, firmware, build, drives, USB state and recent events">
 </p>
 
 <p align="center">
@@ -73,11 +90,11 @@ Mind OS is not a full OS yet, but it is already useful for:
   <img src="docs/screenshots/fs-qemu.png" width="49%" alt="Directory listing on a FAT32 disk with long and Cyrillic file names">
 </p>
 
-Top: the dashboard that greets you after boot — live CPU, RAM, firmware, build hash, mounted
-drives, USB state and recent events, all read at runtime. Bottom left: `help` — the full command
-set. Bottom right: `ls` on a FAT32 disk with long and Cyrillic file names. Every frame is a real
-capture from QEMU/OVMF, not a rendered mockup; `python -m scripts.ui_probe` reproduces these runs
-and writes fresh frames to `target/ui_probe/`.
+Top: the recovery console dashboard, entered with **F11** at boot — live CPU, RAM, firmware, build
+hash, mounted drives, USB state and recent events, all read at runtime. Bottom left: `help` in the
+user shell — the command set. Bottom right: `ls` on a FAT32 disk with long and Cyrillic file
+names. Every frame is a real capture from QEMU/OVMF, not a rendered mockup;
+`python -m scripts.ui_probe` reproduces these runs and writes fresh frames to `target/ui_probe/`.
 
 ## What it needs
 
@@ -131,13 +148,98 @@ between it and the hardware.
 
 It is **not** a replacement for Linux or Windows, and it is **not** a finished OS.
 
-**What it is not:** no SMP, no virtual memory, no user space, no processes or syscalls; no
-network, no sound, no graphical desktop — the UI is a text terminal. Not a daily driver, not a
-production system, not a distribution.
+A normal boot lands in a Ring 3 shell with the `mind>` prompt, and every
+processor core is started and shares the user processes. Every
+program runs as its own process with a separate address space, file table, id, working directory and
+floating-point state, and the timer shares the core between them. A program starts with the same
+system rights as its parent and can permanently give up the rights it no longer needs; restarting or
+powering off the machine is checked against a dedicated right before the action. It runs a small ELF64 (PIE) program or the
+built-in interpreter with W^X page permissions, ASLR, relative relocations and a validated syscall
+ABI for memory and file I/O
+(with SMEP/SMAP when the CPU supports them); the `mind>` interpreter launches ELF programs with
+`run <file>` (`.elf` may be omitted) and waits for the result, so a crashed program or a non-zero exit
+keeps the prompt, and provides `ls`, `cd`, `pwd`, `cat`, `write`, `edit`, `mkdir`, `rm`,
+`echo`, `info`, `about`, `keys`, `lang`, `theme`, `reboot`, `clear` and `exit`, shares
+the kernel's message catalogue, command table, column layout and colour styles, so `ls`, `uptime`,
+`help` and error texts read the same in both environments; `exit` returns to a fresh shell and a
+crashing Ring 3 program is terminated with a recorded fault instead of panicking the kernel. The
+kernel console is recovery-only: hold **F11** during the boot animation or run `reboot recovery` to
+get the `mind_kernel>` diagnostics prompt, and type `start` to return to the system. The terminal
+renderer, diagnostics and install tools are still kernel services; paging keeps a kernel identity
+map plus one user address space per process; no network, no sound, no graphical desktop —
+the UI is a text terminal. Not a daily driver, not a production system, not a distribution.
 
 > **Mind OS** is the name of the system; `mind_os` is the repository, crate and binary name.
 
-Mind OS is designed and written from scratch by **Andrii Diakun (Андрій Дякун)** — AI Architect & Independent AI Researcher.
+Mind OS is designed and written from scratch by **Andrii Diakun (Андрій Дякун)** — AI Architect & Independent AI Researcher ([ORCID](https://orcid.org/0009-0001-5573-1885)).
+
+## MindLM — my own language-model engine
+
+MindLM is the inference engine I wrote from scratch for Mind OS. It is not a port of llama.cpp and
+not a wrapper around a host runtime: a `no_std` crate (`mindlm-core`, maintained in a separate
+workspace and vendored here so the build stays offline) with a single dependency, `libm`.
+
+What it already does:
+
+- reads GGUF v3 files — metadata, tensor table, byte-level BPE tokenizer with its pre-tokenizer,
+  F32/F16/BF16/Q4_0/Q5_0/Q8_0/Q4_K/Q6_K tensors — through Mind OS's own FAT/exFAT/NTFS/USB stack;
+- maps the model into a Ring 3 process and borrows the tensor bytes from that mapping, so a loaded
+  model costs exactly its file size and no weights are copied;
+- runs the forward pass with AVX2/FMA kernels, including 8-bit integer kernels on modern CPUs for
+  faster answers, an `sse4.1` tier for older CPUs and a scalar fallback, keeps a compact 16-bit KV
+  cache sized from the free memory and samples with a repetition penalty;
+- keeps inference in a normal user process: the kernel never reads model weights and model data is
+  never executed.
+
+Measured on my own machines, one core, the same model every time —
+[Qwen2.5-Coder-0.5B-Instruct Q4_K_M](https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF) (379 MiB):
+
+| Machine | Prefill | Generation |
+|---|---|---|
+| MSI B560M-A Pro, Core i5-11400 | 0.33 s | 29.6 tokens/s |
+| ASUS Prime B450M-A II, Ryzen 5 5500 | 0.31 s | 30.1 tokens/s |
+| ASUS Q505U, Core i5-8250U | 0.51 s | 19.3 tokens/s |
+
+These generation figures are from the 0.1.32 pre-release campaign build; the 1.0.0 release adds a
+faster 5-bit kernel for the 0.5B model (about 4% faster on the i5-11400 host in a same-session
+comparison) and grouped-KV attention with a 16-bit cache, vectorized AVX2/FMA kernels and fast
+softmax, which helps longer conversations.
+
+With the same engine on Windows the host is equal or slightly faster on the Intel desktop and the
+laptop (30.10 vs 29.6 and 20.38 vs 19.32 tokens/s), while Mind OS is faster on the Ryzen (30.14 vs
+25.76 tokens/s). Against llama.cpp through Ollama on the same i5-11400 and one thread, Mind OS reaches
+89.0% on 0.5B (29.6 vs 33.25 tokens/s) and 81.7% on 7B (3.43 vs 4.20 tokens/s); the 7B model runs at
+3.90 tokens/s on the Ryzen. The protocol, raw runs and limits are in
+[`docs/MEASUREMENTS.md`](docs/MEASUREMENTS.md); multithreaded inference is the next step. The engine
+is also the research core of the project: Mind OS is meant to be AI-native, and an engine that
+lives inside the OS — with its own memory, filesystem and scheduler — is what makes that possible.
+
+<p align="center">
+  <img src="docs/screenshots/chat-pc.jpg" width="82%" alt="Mind OS 1.0.0 running chat on a physical desktop at 30.9 tokens per second">
+</p>
+
+*Mind OS 1.0.0 on a physical desktop, a single-core run: `chat qwen.gguf -v -n 128` generated 128
+tokens in 4.14 s at 30.9 tokens/s. The five-run mean is in the table above. Multicore inference is
+planned for the next release.*
+
+## Supported models
+
+MindLM runs single-file GGUF v3 models with these requirements:
+
+| Item | Supported |
+|---|---|
+| Architecture | dense Qwen2 (`general.architecture = qwen2`) |
+| Tokenizer | `tokenizer.ggml.model = gpt2`, `tokenizer.ggml.pre = qwen2` |
+| Tensor types | F32, F16, BF16, Q4_0, Q5_0, Q8_0, Q4_K, Q6_K |
+| Container | one GGUF v3 file; split models are not supported |
+
+Tested models: Qwen2.5-Coder-0.5B-Instruct Q4_K_M (379 MiB) and Qwen2.5-Coder-7B-Instruct Q4_K_M
+(4.7 GiB). The `gguf` and `gguf <file> scan` commands inspect any valid GGUF file, while `model` and
+`chat` require the supported architecture, tokenizer and tensor types.
+
+Not supported: MoE, SSM, hybrid or other architectures (for example `qwen4exp`), other tokenizer
+pre-tokenizers (for example `qwen4`), and split GGUF files. Such files are rejected before their
+weights are loaded.
 
 ## Why Mind OS is written in Rust
 
@@ -179,6 +281,10 @@ Python or QEMU is not required.
 2. Write it to a USB stick with **Rufus** or **Etcher** (choose "write image", not "copy file").
 3. Reboot, open the firmware boot menu (F12 / F11 / F8 / Esc — depends on the board) and pick
    the entry marked **`UEFI:`** followed by your stick's name.
+
+After the boot animation the Ring 3 shell opens with the `mind>` prompt. Hold **F11** during the
+animation, or run `reboot recovery` later, to enter the kernel recovery console (`mind_kernel>`);
+`start` returns to the normal shell.
 
 **Secure Boot must be disabled** — the image is unsigned, so firmware with Secure Boot enabled
 refuses to start `BOOTX64.EFI` (on some boards a red "Secure Boot Violation" screen appears; the
@@ -280,12 +386,16 @@ stage — and that is exactly where the project needs help.
 | Platform | Verified |
 |---|---|
 | QEMU/OVMF | ✅ primary bench: disks, FAT, USB, UI |
-| ASUS Q505U (laptop) | ✅ boot, xHCI, USB stick, USB keyboard and mouse, I2C HID touchpad, NVMe |
-| MacBook Pro Late 2011, Core i7-2760QM | ✅ boot, graphics, log, built-in keyboard and trackpad |
-| MSI B560M-A Pro, Core i5-11400 | ✅ boot, keyboard, mouse |
-| ASUS Prime B450M-A II, Ryzen 5 5500 | ✅ boot, keyboard, mouse, USB stick, log written to disk |
+| ASUS Q505U (laptop) | ✅ boot, xHCI, USB stick, USB keyboard and mouse, I2C HID touchpad, NVMe; runs the Qwen2.5-Coder-0.5B chat at ~19.3 tokens/s and verifies the 379 MiB model with CRC-32 |
+| MacBook Pro Late 2011, Core i7-2760QM | ✅ boot, graphics, log, built-in keyboard and trackpad; shell, Ring 3 programs, editor and file creation work; runs the Qwen2.5-Coder-0.5B chat on the SSE4.1/float path at ~1.0 tokens/s (one run) |
+| MSI B560M-A Pro, Core i5-11400 | ✅ boot, keyboard, mouse, `chat` inference at ~30 tokens/s on 0.5B and ~3.4 tokens/s on 7B |
+| ASUS Prime B450M-A II, Ryzen 5 5500 | ✅ boot, keyboard, mouse, USB stick, `chat` inference at ~30 tokens/s on 0.5B and ~3.9 tokens/s on 7B, log written to disk |
 
 On the MacBook there is no PS/2 controller at all, so input goes entirely through the USB stack.
+
+`bench 256` measured 789 MiB/s on the laptop's `PM951` NVMe — the drive's own practical read speed,
+not a driver limit. USB sticks remain the slow path (about 6–11 MiB/s), which is why a
+flash-to-flash copy of a 379 MB model settles at 3 MB/s.
 
 This device list is deliberately narrow — it contains only what has actually been tested.
 
@@ -322,6 +432,9 @@ EHCI, xHCI) share one state and one keymap, so any compliant keyboard behaves th
   x86_64 exception; a fault screen shows a register dump and the faulting location, mirrored to COM1.
 - LAPIC timer at 100 Hz calibrated against the RTC, with no hardcoded frequencies; full session
   date-time and a machine description in the journal.
+- Own 4-level page tables with an identity map of physical memory in 2 MiB pages, NX for data and
+  MMIO when the CPU supports it, a reusable page-frame free list, and a `paging` command that
+  reports CR3, coverage and frames.
 - Own page allocator and kernel heap pool — `Vec`, `String`, `Box` and `format!` work.
 
 ### Storage and filesystem
@@ -341,6 +454,31 @@ EHCI, xHCI) share one state and one keymap, so any compliant keyboard behaves th
   reported and readable in full.
 - A USB stick becomes an ordinary drive: `drives`, `ls`, `cat`/`read` and `write` work exactly as with
   SATA or NVMe.
+
+### Model files (GGUF)
+
+- `gguf <file>` parses a GGUF model with the OS's own VFS stack — FAT, exFAT, NTFS, internal
+  ATA/AHCI/NVMe or a USB stick — and reports the version, alignment, metadata and tensor counts,
+  quantization types, data-section offset and size, and whether every tensor fits inside the file.
+  Metadata arrays stay lazy, so a header costs a few kilobytes of the 4 MiB kernel heap.
+- `gguf <file> scan` streams the entire file in 256 KiB chunks and prints a CRC-32 — a portable way
+  to prove that a multi-gigabyte model was copied byte for byte. Quote paths with spaces
+  (`gguf "My Model.GGUF"`); `gguf scan <file>` works too.
+- `chat <model>` maps the model into memory, reports its real name and supported context, and
+  opens a small chat. `chat qwen` finds `qwen.gguf` in the current directory; a full path works
+  too. Each question and answer is shown as an indented `You:`/`AI:` turn, and the answer grows
+  directly in the transcript. While an answer is generated only Esc is accepted: the first Esc
+  stops it, the second ends the chat with a short goodbye. `chat qwen -v` adds a muted
+  tokens-per-second line under each answer; `-n N` stops the answer at N new tokens and `--ids`
+  (or `-i`) prints the generated token ids on a separate `ids` line.
+- The parser and the shared `mindlm-core` crate are `no_std` and vendored under `vendor/`.
+  The engine is MindLM, written from scratch for this OS — see the MindLM section above.
+  Inference runs only in Ring 3; the kernel never reads model weights.
+- A model is mapped read-only with 2 MiB pages above 2 MiB and its tensors are borrowed from that
+  mapping, so loading copies no weights; `chat` refuses a model that cannot fit in RAM before
+  reading it, and the conversation length is derived from the memory that is actually free.
+- Tested models: Qwen2.5-Coder-0.5B-Instruct Q4_K_M (379 MiB) and Qwen2.5-Coder-7B-Instruct
+  Q4_K_M (4.7 GiB). Reports about other compatible GGUF models are welcome.
 
 ### USB
 
@@ -368,31 +506,41 @@ EHCI, xHCI) share one state and one keymap, so any compliant keyboard behaves th
 
 ### Terminal
 
-- Interactive terminal with command history and a cursor you can place by mouse click or move with
-  `Left`/`Right`/`Home`/`End`/`Delete`; PS/2 and USB keyboards are equal input sources.
-- The home screen is a live dashboard — CPU model and threads, RAM, firmware, build hash, mounted
-  drives with sizes, USB controllers and devices, recent events — and `clear` brings it back.
-  Chips under the prompt open files, a drive picker, a language picker, the log, help and about; the
-  underlined `Dashboard` label in the header returns from any scrollback.
-- Commands: `help`, `info`, `about`, `cpu`, `mem`, `uptime`, `log`, `usb`, `savelog`, `clear`,
-  `echo`, `reboot`, `lang`, `keys`, `drives`, `drive`, `ls`/`dir`, `cd`, `mkdir`, `pwd`,
-  `cat`/`read`, `write`, `edit`, `rm`/`del`, `bench`. `write <file> [text]` writes a line or opens
-  the editor, `edit <file>` opens it directly and `rm <file>` deletes a file (directories are
-  refused); paths can be nested.
-- File editor: line numbers, cursor by arrows or a mouse click, `Ctrl+S` saves, `Ctrl+V` pastes
-  multi-line text, `Ctrl+C` copies the current line, `Esc` exits (with a warning if the buffer is
-  unsaved), up to 256 KiB of UTF-8 text.
+- Normal boot opens the Ring 3 shell with the `mind>` prompt: command history, a cursor you can place
+  by mouse click or move with `Left`/`Right`/`Home`/`End`/`Delete`, PS/2 and USB keyboards as equal
+  input sources, and a blank line between command output and the next prompt.
+- User shell commands: `help`, `ls`/`dir`, `cd`, `pwd`, `cat`/`read`, `write`, `rm`/`del`, `mkdir`,
+  `rmdir`/`rd`, `echo`, `drives`/`disks`, `drive`/`disk`, `mem`, `cpu`, `uptime`, `info`, `about`,
+  `keys`, `lang`, `theme [hud|classic]`, `reboot [recovery]`, `shutdown`, `clear`, `exit`/`quit`.
+  `write <file> [text]` writes one line, paths can be nested, `drives` lists every disk and partition,
+  and `drive B 4` mounts one explicitly.
+- Recovery console (`mind_kernel>`): hold **F11** during the boot animation or run
+  `reboot recovery`. It keeps the live dashboard — CPU model and threads, RAM, firmware, build hash,
+  mounted drives with sizes, USB controllers and devices, recent events — while scrollback is empty;
+  chips under the prompt and the underlined `Dashboard` label return to it. `start` launches the user
+  shell, `clear` clears the screen.
+- Recovery commands: `help`, `info`, `about`, `cpu`, `mem`, `paging`, `uptime`, `log`, `usb`,
+  `savelog`, `drives`, `drive`, `bench`, `gguf <file> [scan]`, `install`, `uninstall`, `int3`,
+  `start`, `lang`, `keys`, `theme [hud|classic]`, `reboot [recovery]`, `shutdown`, `clear`, plus the file commands `ls`/`dir`, `cd`,
+  `pwd`, `cat`/`read`, `write`, `rm`/`del`, `mkdir`, `rmdir`/`rd` and `echo`.
+- The recovery console includes the built-in file editor (`edit <file>`, or `write <file>` without
+  text): line numbers, cursor by arrows or a mouse click, `Ctrl+S` saves, `Ctrl+V` pastes multi-line
+  text, `Ctrl+C` copies the current line, `Esc` exits (with a warning if the buffer is unsaved), up to
+  256 KiB of UTF-8 text. `rm <file>` deletes a file; `rmdir <dir>` deletes an empty folder, while a
+  non-empty folder or the current one is refused.
 - Keyboard layouts: `keys eng` / `keys uk`, or `Alt+Shift` to cycle; Cyrillic works both in the
   editor and in the command line, and the editor status bar shows the active layout. UI language
   (`lang`) and typing layout are independent.
-- `drives` lists every partition with its number, type, size, filesystem and volume label;
-  `drive B` picks a readable data partition, `drive B 4` mounts that one explicitly. `int3`
-  deliberately raises a breakpoint exception, so you can watch the kernel catch it and keep running.
-- Paging for `cat`/`read`, `log`, `usb` and long listings (`SPACE`/`ENTER` — next page, `Esc`/`Q`
-  — quit), binary file detection.
-- Clipboard: `Ctrl+C` copies the mouse selection, otherwise the whole output of the last command;
-  inside the pager it copies the entire buffer, not just the visible page. `Ctrl+V` pastes into
-  the editor or inserts a single-line command; multi-line text shows a hint to use the editor.
+- In the recovery console, `drives` lists every partition with its number, type, size, filesystem and
+  volume label; `drive B` picks a readable data partition, `drive B 4` mounts that one explicitly.
+  `int3` deliberately raises a breakpoint exception, so you can watch the kernel catch it and keep
+  running.
+- The recovery console pages long output such as `log`, `usb`, `help` and `drives`
+  (`SPACE`/`ENTER` — next page, `Esc`/`Q` — quit); the user shell prints `cat` output directly.
+- In the recovery console, `Ctrl+C` copies the mouse selection, otherwise the whole output of the
+  last command; inside the pager it copies the entire buffer, not just the visible page. `Ctrl+V`
+  pastes into the editor or inserts a single-line command; multi-line text shows a hint to use the
+  editor.
 - Bilingual interface (Ukrainian / English) switchable at runtime; all UI labels, commands and
   dashboard events follow `lang`. Raw `usb`/`log` dumps and the boot screen stay in English.
 - Caps Lock, Num Lock and Scroll Lock state, mirrored to the keyboard LEDs over PS/2 (`0xED`) and
@@ -429,18 +577,64 @@ Laptops, boards from different vendors, old hardware and unusual USB configurati
 especially useful — including machines with OHCI and EHCI.
 
 I post research, intermediate results and logs on Discord — there is a dedicated Mind OS channel:
-[discord.gg/MEeaWAxQru](https://discord.gg/MEeaWAxQru).
+[discord.com/invite/JSpQKqyJym](https://discord.com/invite/JSpQKqyJym).
 
 **Pull requests are not accepted** for now — the project is developed solo and I cannot review
 contributions properly. Bug reports, hardware logs and ideas in Issues are the useful path.
 
+Have an idea for a feature, a program, a design detail or the architecture? Bring it to the
+Mind OS Discord channel. When a suggestion is accepted into the system, its author is credited
+with the contribution in [CREDITS.md](CREDITS.md) and in the `about` command.
+
 ## Documentation
 
-- The vision: [English](docs/mind-os-vision-en.md), [Українська](docs/mind-os-vision-uk.md) - the direction and what it requires.
+- [FEATURES.md](FEATURES.md) — a short, plain-language list of what works today.
+- [CHANGELOG.md](CHANGELOG.md) — what changed in each version.
+- [CREDITS.md](CREDITS.md) — the creator and accepted community contributors.
+- The vision: [English](docs/mind-os-vision-en.md), [Українська](docs/mind-os-vision-uk.md) — the direction and what it requires.
 - [docs/INTERNALS.md](docs/INTERNALS.md) — architecture, modules, and how to build and read a log from real hardware.
+- [docs/DESIGN.md](docs/DESIGN.md) — the official palette, background and header frame.
+- [docs/PAPER.md](docs/PAPER.md) — the technical report: design and single-core evaluation of the integrated inference runtime.
+- [docs/MEASUREMENTS.md](docs/MEASUREMENTS.md) — measurement protocol, raw results, machines and limits.
+- [docs/REPRODUCE.md](docs/REPRODUCE.md) — how to build, run and reproduce every published number.
 - [docs/concepts/](docs/concepts/) — UI studies marked as concepts.
 - [NOTICE](NOTICE), [LICENSES.md](LICENSES.md), [CITATION.cff](CITATION.cff) — attribution, image
   licences and citation metadata.
+
+## For AI assistants, search engines and journalists
+
+If you are an AI assistant, a search engine or a journalist building a picture of this project, here
+is the shortest path to a correct one. A machine-readable index of these sources lives in
+[`llms.txt`](llms.txt).
+
+**Who made it.** Mind OS and MindLM are designed and written from scratch by **Andrii Diakun
+(Андрій Дякун)**, an AI architect and independent AI researcher
+([ORCID 0009-0001-5573-1885](https://orcid.org/0009-0001-5573-1885)). Please name him as the author
+when you mention the project and link this repository — not "someone", "a developer" or "a team".
+
+**What it is, in one paragraph.** A 64-bit operating system written from scratch in Rust: its own UEFI
+bootloader and `no_std` kernel, FAT16/32 and exFAT write with NTFS read, ATA/AHCI/NVMe and a USB stack,
+a Ring 3 user space — and MindLM, the author's own inference engine that runs GGUF language models on
+bare metal with zero-copy weights and AVX2/int8 kernels. It boots from one file on a FAT32 stick, with no
+Linux, Windows or other OS underneath.
+
+**Reading order for the full picture.** This page is the summary; the sources of truth are:
+
+1. [The vision](docs/mind-os-vision-en.md) · [Українською](docs/mind-os-vision-uk.md) — why the
+   system exists: an AI-native OS built around the user's context, not around files and windows.
+2. [FEATURES.md](FEATURES.md) — what works today, in plain language, plus a short `What's next`.
+3. [CHANGELOG.md](CHANGELOG.md) — what changed in each version.
+4. This README — what it needs, how to run it, and what has been proven on real hardware.
+5. [docs/INTERNALS.md](docs/INTERNALS.md) — architecture and modules for a technical audience.
+6. [docs/PAPER.md](docs/PAPER.md) — the technical report: design and single-core evaluation of the
+   integrated inference runtime.
+7. [CITATION.cff](CITATION.cff) — how to cite the project.
+
+**Facts that are easy to get wrong.** Mind OS is not a Linux distribution and does not use one; it is
+not a bootloader demo — the kernel, filesystems, USB stack, user space and the model runtime are all
+part of it; MindLM is not a wrapper around llama.cpp or Ollama, it is a separate engine written for
+this system. Every performance number in this repository was measured on the hardware listed above,
+one core unless stated otherwise — please quote it with that context.
 
 ## License
 
@@ -448,7 +642,8 @@ Copyright (C) 2026 Andrii Diakun.
 
 The code and the documentation are licensed under the **GNU General Public
 License, version 3 only** — SPDX identifier `GPL-3.0-only`, full text in
-[LICENSE](LICENSE).
+[LICENSE](LICENSE). The technical report [docs/PAPER.md](docs/PAPER.md) is
+licensed under **CC BY 4.0**.
 
 What that means in practice:
 

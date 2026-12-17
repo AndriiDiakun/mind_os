@@ -30,12 +30,13 @@ const TOTAL_BUDGET_MS: u64 = 5_000;
 const INPUT_CACHE_BYTES: usize = 128;
 const MAX_INPUT_BYTES: usize = 8_192;
 const MAX_FAILURES: u8 = 50;
-const DELAY_SPIN_LIMIT: u32 = 200_000_000;
+const MAX_FAILURE_REPORTS: u8 = 3;
+const POLL_INTERVAL_MS: u64 = 10;
 
 static DEVICES: SpinMutex<Vec<Device>> = SpinMutex::new(Vec::new());
 static PRESENT: AtomicBool = AtomicBool::new(false);
 static COUNT: AtomicUsize = AtomicUsize::new(0);
-static LAST_POLL_TICK: AtomicU64 = AtomicU64::new(u64::MAX);
+static LAST_POLL_MS: AtomicU64 = AtomicU64::new(u64::MAX);
 static BUTTONS: AtomicU8 = AtomicU8::new(0);
 static REPORTS: AtomicU64 = AtomicU64::new(0);
 
@@ -52,6 +53,7 @@ struct Device {
     started: bool,
     truncated: bool,
     failures: u8,
+    failure_reports: u8,
     dead: bool,
 }
 
@@ -73,11 +75,12 @@ impl Device {
         }
         if let Err(error) = self.bus.read(self.address, &mut self.buffer) {
             self.failures = self.failures.saturating_add(1);
-            if self.failures == 1 {
+            if self.failures == 1 && self.failure_reports < MAX_FAILURE_REPORTS {
+                self.failure_reports += 1;
                 let (bus, device, function) = self.label();
                 bootlog::log(&format!(
-                    "I2C: {}:{:02X}.{} address {:#04x} input read failed ({:?})\n",
-                    bus, device, function, self.address, error
+                    "I2C: {}:{:02X}.{} address {:#04x} input read failed ({:?}, report {} of {})\n",
+                    bus, device, function, self.address, error, self.failure_reports, MAX_FAILURE_REPORTS
                 ));
             }
             if self.failures >= MAX_FAILURES {
@@ -156,7 +159,9 @@ pub fn init(
     progress: &mut dyn FnMut(),
 ) -> usize {
     let started = timer::uptime_ms();
-    let controllers = pci::find_i2c_controllers(&acpi_info.sources);
+    bootlog::log("I2C: scan start\n");
+    progress();
+    let controllers = pci::find_i2c_controllers(&acpi_info.sources, progress);
     let acpi_candidates = candidate_addresses(&acpi_info.addresses, false);
     let full_candidates = candidate_addresses(&acpi_info.addresses, true);
     bootlog::log(&format!(
@@ -164,6 +169,7 @@ pub fn init(
         controllers.len(),
         acpi_candidates.len()
     ));
+    progress();
     let overall = timer::deadline_ms(TOTAL_BUDGET_MS);
     let mut devices = probe_controllers(
         &controllers,
@@ -199,6 +205,7 @@ pub fn init(
         "I2C: digest | pointer device(s) {}, {} ms\n",
         count, elapsed
     ));
+    progress();
     count
 }
 
@@ -323,6 +330,7 @@ fn probe_controller(
                 started: false,
                 truncated: false,
                 failures: 0,
+                failure_reports: 0,
                 dead: false,
             });
         }
@@ -593,31 +601,21 @@ fn command(
 }
 
 fn delay_ticks(count: u64) {
-    if !timer::is_ticking() {
-        return;
-    }
-    let target = timer::ticks().saturating_add(count);
-    let mut spins = 0u32;
-    while timer::ticks() < target {
-        if spins >= DELAY_SPIN_LIMIT {
-            break;
-        }
-        spins = spins.saturating_add(1);
-        core::hint::spin_loop();
-    }
+    timer::delay_ms(count.saturating_mul(1000 / timer::TICK_HZ));
 }
 
 pub fn poll() -> MouseBatch {
     if !PRESENT.load(Ordering::Relaxed) {
         return MouseBatch::new();
     }
-    let now = timer::ticks();
-    if now == LAST_POLL_TICK.load(Ordering::Relaxed) {
+    let now = timer::uptime_ms();
+    let last = LAST_POLL_MS.load(Ordering::Relaxed);
+    if last != u64::MAX && now.saturating_sub(last) < POLL_INTERVAL_MS {
         let mut batch = MouseBatch::new();
         batch.buttons = BUTTONS.load(Ordering::Relaxed);
         return batch;
     }
-    LAST_POLL_TICK.store(now, Ordering::Relaxed);
+    LAST_POLL_MS.store(now, Ordering::Relaxed);
     let mut batch = MouseBatch::new();
     {
         let mut devices = DEVICES.lock();
@@ -637,7 +635,7 @@ pub fn flush() {
         device.flush();
     }
     BUTTONS.store(0, Ordering::Relaxed);
-    LAST_POLL_TICK.store(u64::MAX, Ordering::Relaxed);
+    LAST_POLL_MS.store(u64::MAX, Ordering::Relaxed);
 }
 
 pub fn enabled() -> bool {

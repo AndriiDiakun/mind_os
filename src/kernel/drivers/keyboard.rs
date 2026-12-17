@@ -87,12 +87,22 @@ impl Ps2Decoder {
                     self.alt = false;
                     None
                 }
-                0x48 => Some(Key::Up),
-                0x50 => Some(Key::Down),
+                0x48 => Some(if self.ctrl {
+                    Key::PageUp
+                } else {
+                    Key::Up
+                }),
+                0x50 => Some(if self.ctrl {
+                    Key::PageDown
+                } else {
+                    Key::Down
+                }),
                 0x4B => Some(Key::Left),
                 0x4D => Some(Key::Right),
                 0x47 => Some(Key::Home),
                 0x4F => Some(Key::End),
+                0x49 => Some(Key::PageUp),
+                0x51 => Some(Key::PageDown),
                 0x53 => Some(Key::Delete),
                 0x1C => numpad_key(Numpad::Enter, led_state::num()),
                 0x35 => numpad_key(Numpad::Slash, led_state::num()),
@@ -135,6 +145,7 @@ impl Ps2Decoder {
             }
             0x0E if !self.ctrl => Some(Key::Backspace),
             0x1C if !self.ctrl => Some(Key::Enter),
+            0x57 => Some(Key::F11),
             code if code < 0x80 => {
                 if self.ctrl {
                     match code {
@@ -251,7 +262,11 @@ pub fn present() -> bool {
 }
 
 pub fn shift_held() -> bool {
-    STATE.lock().decoder.shift
+    without_interrupts(|| {
+        let mut state = STATE.lock();
+        state.drain_bytes();
+        state.decoder.shift
+    })
 }
 
 pub fn poll() -> Option<Key> {

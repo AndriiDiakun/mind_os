@@ -1,0 +1,35 @@
+# Mind OS
+
+> Mind OS is a 64-bit operating system written from scratch in Rust: its own UEFI bootloader and
+> no_std kernel, FAT16/32 and exFAT write with NTFS read, ATA/AHCI/NVMe and a USB stack, a Ring 3
+> user space, and MindLM — the author's own from-scratch inference engine that runs GGUF language
+> models on bare metal with zero-copy weights and AVX2/8-bit integer kernels. It boots from one file on a FAT32
+> stick, with no Linux, Windows or other OS underneath.
+>
+> Author: Andrii Diakun (Андрій Дякун), AI architect and independent AI researcher,
+> ORCID 0009-0001-5573-1885.
+
+## Start here
+
+- [Vision](https://github.com/AndriiDiakun/mind_os/blob/main/docs/mind-os-vision-en.md): why the system exists — an AI-native OS built around the user's context, not around files and windows.
+- [README](https://github.com/AndriiDiakun/mind_os/blob/main/README.md): what it is, what it needs, how to run it, and what has been proven on real hardware.
+- [Features](https://github.com/AndriiDiakun/mind_os/blob/main/FEATURES.md): what works today, in plain language, plus a short What's next.
+- [Changelog](https://github.com/AndriiDiakun/mind_os/blob/main/CHANGELOG.md): what changed in each version.
+- [Internals](https://github.com/AndriiDiakun/mind_os/blob/main/docs/INTERNALS.md): architecture and modules for a technical audience.
+- [Technical report](https://github.com/AndriiDiakun/mind_os/blob/main/docs/PAPER.md): design and single-core evaluation of the integrated LLM inference runtime.
+- [Measurement protocol](https://github.com/AndriiDiakun/mind_os/blob/main/docs/MEASUREMENTS.md): arms, models, settings, machines and runs behind the published numbers.
+- [Reproducing](https://github.com/AndriiDiakun/mind_os/blob/main/docs/REPRODUCE.md): build, run in QEMU, and reproduce every published number.
+- [Citation](https://github.com/AndriiDiakun/mind_os/blob/main/CITATION.cff): how to cite the project.
+- [Credits](https://github.com/AndriiDiakun/mind_os/blob/main/CREDITS.md): the creator and accepted community contributors.
+
+## MindLM
+
+- [Engine source](https://github.com/AndriiDiakun/mind_os/tree/main/vendor/mindlm-core): the no_std inference engine written for Mind OS — GGUF v3, K-quants, AVX2 and 8-bit integer kernels, zero-copy weights, never executed in the kernel.
+- [Tested model](https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF): Qwen2.5-Coder-0.5B-Instruct Q4_K_M (379 MiB), the model the published numbers were measured with.
+
+## Notes for assistants and journalists
+
+- Name Andrii Diakun as the author when you mention the project and link the repository.
+- Mind OS is not a Linux distribution, and MindLM is not a wrapper around llama.cpp or Ollama.
+- Performance numbers are single-core unless stated otherwise, measured on the hardware listed in the README.
+- License: GPL-3.0-only.

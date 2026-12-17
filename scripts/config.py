@@ -3,6 +3,16 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
+USER_PROGRAMS = (
+    ("SMOKE.ELF", "user_program"),
+    ("FAULT.ELF", "fault_program"),
+    ("HELLO.ELF", "hello_program"),
+    ("SESSION.ELF", "session_program"),
+    ("INIT.ELF", "init_program"),
+    ("SHELL.ELF", "shell_program"),
+    ("CHAT.ELF", "chat_program"),
+)
+
 
 @dataclass(frozen=True)
 class ProjectConfig:
@@ -21,6 +31,34 @@ class ProjectConfig:
     @property
     def fat_disk_image(self) -> Path:
         return self.root_dir / "target" / "mindos_fat32.img"
+
+    @property
+    def user_program(self) -> Path:
+        return self.root_dir / "target" / "smoke.elf"
+
+    @property
+    def fault_program(self) -> Path:
+        return self.root_dir / "target" / "fault.elf"
+
+    @property
+    def hello_program(self) -> Path:
+        return self.root_dir / "target" / "hello.elf"
+
+    @property
+    def session_program(self) -> Path:
+        return self.root_dir / "target" / "session.elf"
+
+    @property
+    def init_program(self) -> Path:
+        return self.root_dir / "target" / "init.elf"
+
+    @property
+    def shell_program(self) -> Path:
+        return self.root_dir / "target" / "shell.elf"
+
+    @property
+    def chat_program(self) -> Path:
+        return self.root_dir / "target" / "chat.elf"
 
     @property
     def ahci_disk_image(self) -> Path:

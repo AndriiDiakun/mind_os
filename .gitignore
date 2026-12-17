@@ -1,12 +1,7 @@
 /target
+/common/target
+/user/target
 /dist
 __pycache__/
 *.pyc
 /.pytest_cache
-/session_history
-/next_session.md
-/helper.txt
-/pictures
-/docs/demo
-/scripts/demo
-/scripts/demo_run.py

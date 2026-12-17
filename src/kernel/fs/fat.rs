@@ -3,6 +3,7 @@ mod fs;
 mod read;
 mod table;
 mod write;
+mod writer;
 
 use core::cell::Cell;
 use alloc::format;

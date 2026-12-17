@@ -1,17 +1,19 @@
-use alloc::format;
-use alloc::string::String;
-use alloc::vec::Vec;
+use core::fmt::Write;
 use embedded_graphics::mono_font::ascii::FONT_9X15;
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::pixelcolor::Rgb888;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{PrimitiveStyleBuilder, Rectangle};
 use embedded_graphics::text::Text;
+use x86_64::registers::control::Cr2;
 use x86_64::structures::idt::{InterruptStackFrame, PageFaultErrorCode};
 
 use crate::kernel::drivers::display::{DirectDisplay, FrameBufferConfig};
+use crate::kernel::memory::paging::kpti;
+use crate::kernel::user::fault;
 use crate::kernel::utils::{bootlog, buildinfo, serial};
 use crate::kernel::utils::sync::SpinMutex;
+use crate::kernel::utils::text::StackText;
 
 pub const EXC_DIVIDE_ERROR: &str = "#DE Divide Error";
 pub const EXC_NMI: &str = "#NMI Non-Maskable Interrupt";
@@ -221,57 +223,95 @@ pub(crate) fn panic_screen(
 }
 
 pub(crate) extern "x86-interrupt" fn breakpoint_handler(_frame: InterruptStackFrame) {
+    let from_user = kpti::enter_from();
     bootlog::log("IDT: breakpoint (#BP) handled, execution resumed\n");
+    kpti::leave_to(from_user);
 }
 
 pub(crate) extern "x86-interrupt" fn debug_handler(_frame: InterruptStackFrame) {
+    let from_user = kpti::enter_from();
     bootlog::log("IDT: debug (#DB) event, execution resumed\n");
+    kpti::leave_to(from_user);
 }
 
-pub(crate) extern "x86-interrupt" fn page_fault_handler(frame: InterruptStackFrame, code: PageFaultErrorCode) {
-    fatal(frame, EXC_PAGE_FAULT, Some(code.bits()))
+pub(crate) extern "x86-interrupt" fn page_fault_handler(
+    frame: InterruptStackFrame,
+    code: PageFaultErrorCode,
+) {
+    let _ = kpti::enter_from();
+    trap(
+        frame,
+        fault::KIND_PAGE_FAULT,
+        Some(code.bits()),
+        Cr2::read().as_u64(),
+    )
 }
 
 pub(crate) extern "x86-interrupt" fn double_fault_handler(frame: InterruptStackFrame, code: u64) -> ! {
+    let _ = kpti::enter_from();
     fatal(frame, EXC_DOUBLE_FAULT, Some(code))
 }
 
-pub(crate) fn fatal(frame: InterruptStackFrame, name: &'static str, code: Option<u64>) -> ! {
-    let lines = dump_lines(&frame, name, code);
-    let mut serial_report = String::from("IDT: unhandled CPU exception: ");
-    serial_report.push_str(name);
-    serial_report.push('\n');
-    for line in &lines {
-        serial_report.push_str(line);
-        serial_report.push('\n');
+fn is_user_frame(frame: &InterruptStackFrame) -> bool {
+    frame.code_segment & 3 == 3
+}
+
+pub(crate) fn trap(
+    frame: InterruptStackFrame,
+    kind: u64,
+    code: Option<u64>,
+    address: u64,
+) -> ! {
+    if is_user_frame(&frame) {
+        fault::terminate(
+            kind,
+            code.unwrap_or(0),
+            frame.instruction_pointer.as_u64(),
+            address,
+        );
     }
-    serial::write_str(&serial_report);
+    fatal(frame, fault::name(kind), code)
+}
+
+pub(crate) fn fatal(frame: InterruptStackFrame, name: &'static str, code: Option<u64>) -> ! {
+    let mut buffer = [0u8; 512];
+    let report = dump_report(&mut buffer, &frame, name, code);
+    serial::write_str("IDT: unhandled CPU exception: ");
+    serial::write_str(name);
+    serial::write_str("\n");
+    serial::write_str(report);
 
     if framebuffer_present() {
-        render_fault_screen(&lines);
+        render_fault_screen(report);
     }
 
     halt_forever();
 }
 
-fn dump_lines(frame: &InterruptStackFrame, name: &str, code: Option<u64>) -> Vec<String> {
-    let mut lines = Vec::new();
-    lines.push(format!("Exception : {}", name));
+fn dump_report<'a>(
+    buffer: &'a mut [u8],
+    frame: &InterruptStackFrame,
+    name: &'static str,
+    code: Option<u64>,
+) -> &'a str {
+    let mut text = StackText::new(buffer);
+    let _ = writeln!(text, "Exception : {}", name);
     if let Some(value) = code {
-        lines.push(format!("Error code: {:#018x}", value));
+        let _ = writeln!(text, "Error code: {:#018x}", value);
     }
-    lines.push(format!("RIP   = {:#018x}", frame.instruction_pointer.as_u64()));
-    lines.push(format!(
+    let _ = writeln!(text, "RIP   = {:#018x}", frame.instruction_pointer.as_u64());
+    let _ = writeln!(
+        text,
         "CS    = {:#06x}   SS = {:#06x}",
         frame.code_segment, frame.stack_segment
-    ));
-    lines.push(format!("RFLAGS= {:#018x}", frame.cpu_flags));
-    lines.push(format!("RSP   = {:#018x}", frame.stack_pointer.as_u64()));
-    lines.push(String::from("Kernel halted. Reset the machine to continue."));
-    lines
+    );
+    let _ = writeln!(text, "RFLAGS= {:#018x}", frame.cpu_flags);
+    let _ = writeln!(text, "RSP   = {:#018x}", frame.stack_pointer.as_u64());
+    let _ = write!(text, "Kernel halted. Reset the machine to continue.");
+    text.finish()
 }
 
-fn render_fault_screen(lines: &[String]) {
+fn render_fault_screen(report: &str) {
     let fb = match FRAMEBUFFER.try_lock() {
         Some(guard) => match guard.as_ref() {
             Some(holder) => holder.0,
@@ -293,7 +333,8 @@ fn render_fault_screen(lines: &[String]) {
     let panel_x = margin;
     let panel_y = margin;
     let panel_w = (fb.width as i32 - margin * 2).max(0);
-    let panel_h = (96 + lines.len() as i32 * 24 + 40).min((fb.height as i32 - margin * 2).max(0));
+    let rows = report.lines().count();
+    let panel_h = (96 + rows as i32 * 24 + 40).min((fb.height as i32 - margin * 2).max(0));
     if panel_w < 200 || panel_h < 120 {
         draw_build_stamp(&mut display, fb, 8);
         return;
@@ -314,16 +355,16 @@ fn render_fault_screen(lines: &[String]) {
     .draw(&mut display);
 
     let mut y = panel_y + 72;
-    let count = lines.len();
-    for (i, line) in lines.iter().enumerate() {
+    let count = rows;
+    for (i, line) in report.lines().enumerate() {
         let style = if i + 1 == count { footer_style } else { body_style };
         let _ = Text::new(line, Point::new(panel_x + 20, y), style).draw(&mut display);
         y += 24;
     }
 
-    let title = String::from("Kernel fault diagnostics :: IDT active");
+    let title = "Kernel fault diagnostics :: IDT active";
     let footer_y = fb.height as i32 - 24;
-    let _ = Text::new(&title, Point::new(panel_x + 16, footer_y), title_style).draw(&mut display);
+    let _ = Text::new(title, Point::new(panel_x + 16, footer_y), title_style).draw(&mut display);
     let stamp_x = panel_x + 16 + (title.chars().count() as i32) * CHAR_W + 24;
     let _ = Text::new("build ", Point::new(stamp_x, footer_y), footer_style).draw(&mut display);
     let _ = Text::new(buildinfo::STAMP, Point::new(stamp_x + 54, footer_y), footer_style).draw(&mut display);

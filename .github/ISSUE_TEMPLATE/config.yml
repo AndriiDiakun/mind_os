@@ -1,7 +1,7 @@
 blank_issues_enabled: false
 contact_links:
   - name: Discord
-    url: https://discord.gg/MEeaWAxQru
+    url: https://discord.gg/JSpQKqyJym
     about: Quick questions, boot photos and live help with a stick that refuses to boot.
   - name: Architecture notes
     url: https://github.com/AndriiDiakun/mind_os/blob/main/docs/INTERNALS.md

@@ -53,6 +53,8 @@ mod kernel {
                     }
                     Ok(())
                 }
+
+                fn sync(&self) {}
             }
         }
     }
@@ -72,6 +74,9 @@ mod kernel {
             Corrupt,
             InvalidName,
             IsDir,
+            NotDir,
+            DirNotEmpty,
+            Busy,
             Timeout,
             BufferTooSmall,
             NoSpace,
@@ -145,7 +150,6 @@ mod kernel {
             use crate::kernel::fs::FsError;
 
             pub trait FileReader {
-                fn name(&self) -> &str;
                 fn size(&self) -> u64;
                 fn read(
                     &mut self,
@@ -158,6 +162,22 @@ mod kernel {
                     offset: u64,
                     buf: &mut [u8],
                 ) -> Result<usize, FsError>;
+            }
+
+            pub trait FileWriter {
+                fn write(
+                    &mut self,
+                    drive: &dyn BlockDevice,
+                    buf: &[u8],
+                ) -> Result<usize, FsError>;
+                fn reserve(
+                    &mut self,
+                    _drive: &dyn BlockDevice,
+                    _size: u64,
+                ) -> Result<(), FsError> {
+                    Ok(())
+                }
+                fn finish(&mut self, drive: &dyn BlockDevice) -> Result<(), FsError>;
             }
 
             pub trait FileSystem {
@@ -191,6 +211,14 @@ mod kernel {
                 ) -> Result<(), FsError> {
                     Err(FsError::ReadOnlyFs)
                 }
+                fn create_writer(
+                    &self,
+                    _drive: &dyn BlockDevice,
+                    _dir: NodeId,
+                    _name: &str,
+                ) -> Result<Box<dyn FileWriter>, FsError> {
+                    Err(FsError::ReadOnlyFs)
+                }
                 fn create_dir(
                     &self,
                     _drive: &dyn BlockDevice,
@@ -200,6 +228,14 @@ mod kernel {
                     Err(FsError::ReadOnlyFs)
                 }
                 fn delete_file(
+                    &self,
+                    _drive: &dyn BlockDevice,
+                    _dir: NodeId,
+                    _name: &str,
+                ) -> Result<(), FsError> {
+                    Err(FsError::ReadOnlyFs)
+                }
+                fn delete_dir(
                     &self,
                     _drive: &dyn BlockDevice,
                     _dir: NodeId,
@@ -239,6 +275,9 @@ mod exfat;
 #[path = "../src/kernel/fs/path.rs"]
 mod path;
 
+#[path = "../src/kernel/fs/context.rs"]
+mod context;
+
 #[cfg(test)]
 mod tests {
     use alloc::format;
@@ -251,7 +290,8 @@ mod tests {
     use crate::kernel::fs::detect::FsKind;
     use crate::kernel::fs::volume::FileSystem;
     use crate::kernel::fs::FsError;
-    use crate::path::{ensure_dir, join, parse, resolve, split_parent};
+    use crate::context::format_path;
+    use crate::path::{ensure_dir, parse, resolve, split_parent};
 
     const SECTORS: u32 = 128;
     const CLUSTER_COUNT: u32 = 64;
@@ -319,19 +359,30 @@ mod tests {
     }
 
     fn build_image() -> MemDisk {
-        let disk = MemDisk::new(SECTORS);
+        build_image_sized(CLUSTER_COUNT, 0, SECTORS)
+    }
+
+    fn build_image_with(clusters: u32) -> MemDisk {
+        build_image_sized(clusters, 0, SECTORS)
+    }
+
+    fn build_image_sized(clusters: u32, shift: u8, sectors: u32) -> MemDisk {
+        let per_cluster = 1u32 << shift;
+        let disk = MemDisk::new(sectors);
 
         let mut boot = [0u8; 512];
         boot[3..11].copy_from_slice(b"EXFAT   ");
-        boot[72..80].copy_from_slice(&(HEAP_LBA as u64 + CLUSTER_COUNT as u64).to_le_bytes());
+        boot[72..80].copy_from_slice(
+            &(HEAP_LBA as u64 + clusters as u64 * per_cluster as u64).to_le_bytes(),
+        );
         boot[80..84].copy_from_slice(&1u32.to_le_bytes());
         boot[84..88].copy_from_slice(&1u32.to_le_bytes());
         boot[88..92].copy_from_slice(&HEAP_LBA.to_le_bytes());
-        boot[92..96].copy_from_slice(&CLUSTER_COUNT.to_le_bytes());
+        boot[92..96].copy_from_slice(&clusters.to_le_bytes());
         boot[96..100].copy_from_slice(&ROOT_CLUSTER.to_le_bytes());
         boot[106..108].copy_from_slice(&0u16.to_le_bytes());
         boot[108] = 9;
-        boot[109] = 0;
+        boot[109] = shift;
         boot[110] = 1;
         boot[510] = 0x55;
         boot[511] = 0xAA;
@@ -346,7 +397,7 @@ mod tests {
         let mut root = [0u8; 512];
         root[0] = 0x81;
         root[20..24].copy_from_slice(&BITMAP_CLUSTER.to_le_bytes());
-        root[24..32].copy_from_slice(&8u64.to_le_bytes());
+        root[24..32].copy_from_slice(&((clusters as u64 + 7) / 8).to_le_bytes());
         root[32] = 0x82;
         root[52..56].copy_from_slice(&UPCASE_CLUSTER.to_le_bytes());
         root[56..64].copy_from_slice(&256u64.to_le_bytes());
@@ -354,7 +405,9 @@ mod tests {
 
         let mut bitmap = [0u8; 512];
         bitmap[0] = 0b0000_0111;
-        disk.write_sector(HEAP_LBA + BITMAP_CLUSTER - 2, &bitmap).unwrap();
+        disk
+            .write_sector(HEAP_LBA + (BITMAP_CLUSTER - 2) * per_cluster, &bitmap)
+            .unwrap();
 
         let mut upcase = [0u8; 512];
         for unit in 0..128u16 {
@@ -366,7 +419,9 @@ mod tests {
             let at = unit as usize * 2;
             upcase[at..at + 2].copy_from_slice(&value.to_le_bytes());
         }
-        disk.write_sector(HEAP_LBA + UPCASE_CLUSTER - 2, &upcase).unwrap();
+        disk
+            .write_sector(HEAP_LBA + (UPCASE_CLUSTER - 2) * per_cluster, &upcase)
+            .unwrap();
 
         disk
     }
@@ -470,6 +525,196 @@ mod tests {
     }
 
     #[test]
+    fn streams_file_in_chunks() {
+        let disk = build_image();
+        let fs = mount(&disk);
+        let root = fs.root();
+        let payload: Vec<u8> = (0..3000u32).map(|value| (value % 251) as u8).collect();
+        let mut writer = fs.create_writer(&disk, root, "stream.bin").unwrap();
+        for chunk in payload.chunks(700) {
+            assert_eq!(writer.write(&disk, chunk).unwrap(), chunk.len());
+        }
+        writer.finish(&disk).unwrap();
+
+        let entry = fs.lookup(&disk, root, "stream.bin").unwrap();
+        assert_eq!(entry.size, payload.len() as u64);
+        assert_eq!(read_file(&fs, &disk, root, "stream.bin"), payload);
+
+        let bitmap = disk.sector(HEAP_LBA + BITMAP_CLUSTER - 2);
+        assert_eq!(bitmap[0], 0xFF);
+        assert_eq!(bitmap[1], 0x01);
+        let root_sector = disk.sector(HEAP_LBA);
+        assert_eq!(root_sector[97] & 0x03, 0x03);
+    }
+
+    #[test]
+    fn stream_overwrite_frees_tail() {
+        let disk = build_image();
+        let fs = mount(&disk);
+        let root = fs.root();
+        let mut writer = fs.create_writer(&disk, root, "big.bin").unwrap();
+        writer.write(&disk, &vec![b'A'; 3000]).unwrap();
+        writer.finish(&disk).unwrap();
+        assert_eq!(disk.sector(HEAP_LBA + BITMAP_CLUSTER - 2)[0], 0xFF);
+
+        let mut writer = fs.create_writer(&disk, root, "big.bin").unwrap();
+        writer.write(&disk, b"small").unwrap();
+        writer.finish(&disk).unwrap();
+
+        assert_eq!(disk.sector(HEAP_LBA + BITMAP_CLUSTER - 2)[0], 0x0F);
+        let entry = fs.lookup(&disk, root, "big.bin").unwrap();
+        assert_eq!(entry.size, 5);
+        assert_eq!(read_file(&fs, &disk, root, "big.bin"), b"small");
+    }
+
+    #[test]
+    fn stream_reserve_preallocates() {
+        let disk = build_image();
+        let fs = mount(&disk);
+        let root = fs.root();
+        let mut writer = fs.create_writer(&disk, root, "reserved.bin").unwrap();
+        writer.reserve(&disk, 2048).unwrap();
+        assert_eq!(disk.sector(HEAP_LBA + BITMAP_CLUSTER - 2)[0], 0x7F);
+        assert_eq!(fs.lookup(&disk, root, "reserved.bin").unwrap().size, 0);
+
+        let payload = vec![0x5Au8; 2048];
+        writer.write(&disk, &payload).unwrap();
+        writer.finish(&disk).unwrap();
+
+        assert_eq!(disk.sector(HEAP_LBA + BITMAP_CLUSTER - 2)[0], 0x7F);
+        assert_eq!(read_file(&fs, &disk, root, "reserved.bin"), payload);
+    }
+
+    #[test]
+    fn stream_links_fragmented_chain() {
+        let disk = build_image_with(16);
+        let fs = mount(&disk);
+        let root = fs.root();
+        fs.write_file(&disk, root, "pair.bin", &vec![0u8; 1024]).unwrap();
+        let mut names = Vec::new();
+        for index in 0..20 {
+            let name = format!("f{index}");
+            match fs.write_file(&disk, root, &name, &[0u8; 512]) {
+                Ok(()) => names.push(name),
+                Err(FsError::NoSpace) => break,
+                Err(other) => panic!("unexpected error {other:?}"),
+            }
+        }
+        assert!(names.len() >= 4);
+        let bitmap = disk.sector(HEAP_LBA + BITMAP_CLUSTER - 2);
+        assert_eq!(bitmap[0], 0xFF);
+        assert_eq!(bitmap[1], 0xFF);
+
+        fs.delete_file(&disk, root, "pair.bin").unwrap();
+        fs.delete_file(&disk, root, names.last().unwrap()).unwrap();
+
+        let payload: Vec<u8> = (0..1536u32).map(|value| (value % 251) as u8).collect();
+        let mut writer = fs.create_writer(&disk, root, "frag.bin").unwrap();
+        writer.write(&disk, &payload).unwrap();
+        writer.finish(&disk).unwrap();
+
+        assert_eq!(read_file(&fs, &disk, root, "frag.bin"), payload);
+        let bitmap = disk.sector(HEAP_LBA + BITMAP_CLUSTER - 2);
+        assert_eq!(bitmap[0], 0xFF);
+        assert_eq!(bitmap[1], 0xFF);
+    }
+
+    #[test]
+    fn stream_backfills_fat_after_fragmentation() {
+        let shift = 8u8;
+        let clusters = 126u32;
+        let sectors = HEAP_LBA + clusters * (1 << shift);
+        let disk = build_image_sized(clusters, shift, sectors);
+        let bitmap_lba = HEAP_LBA + (BITMAP_CLUSTER - 2) * (1 << shift);
+        let mut bitmap = disk.sector(bitmap_lba);
+        let bit = 69 - 2;
+        bitmap[(bit / 8) as usize] |= 1 << (bit % 8);
+        disk.write_sector(bitmap_lba, &bitmap).unwrap();
+
+        let fs = mount(&disk);
+        let root = fs.root();
+        let cluster_bytes = (1u64 << shift) * 512;
+        let mut writer = fs.create_writer(&disk, root, "big.bin").unwrap();
+        writer.reserve(&disk, 100 * cluster_bytes).unwrap();
+
+        let fat = disk.sector(1);
+        let link = |cluster: u32| {
+            let at = cluster as usize * 4;
+            u32::from_le_bytes(fat[at..at + 4].try_into().unwrap())
+        };
+        for cluster in 5..68 {
+            assert_eq!(link(cluster), cluster + 1);
+        }
+        assert_eq!(link(68), 70);
+        for cluster in 70..105 {
+            assert_eq!(link(cluster), cluster + 1);
+        }
+        assert_eq!(link(105), 0xFFFF_FFFF);
+
+        let payload = vec![0x5Au8; cluster_bytes as usize];
+        writer.write(&disk, &payload).unwrap();
+        writer.finish(&disk).unwrap();
+
+        let fat = disk.sector(1);
+        let link = |cluster: u32| {
+            let at = cluster as usize * 4;
+            u32::from_le_bytes(fat[at..at + 4].try_into().unwrap())
+        };
+        assert_eq!(link(5), 0xFFFF_FFFF);
+        let bitmap = disk.sector(bitmap_lba);
+        assert_eq!(bitmap[0], 0x0F);
+        assert_eq!(bitmap[8], 0x08);
+        assert_eq!(read_file(&fs, &disk, root, "big.bin"), payload);
+        let root_sector = disk.sector(HEAP_LBA);
+        assert_eq!(root_sector[97] & 0x03, 0x01);
+    }
+
+    #[test]
+    fn stream_overwrite_fragmented_shorter() {
+        let disk = build_image_with(8);
+        let bitmap_lba = HEAP_LBA + BITMAP_CLUSTER - 2;
+        let mut bitmap = disk.sector(bitmap_lba);
+        for cluster in [6u32, 8] {
+            let bit = cluster - 2;
+            bitmap[(bit / 8) as usize] |= 1 << (bit % 8);
+        }
+        disk.write_sector(bitmap_lba, &bitmap).unwrap();
+
+        let fs = mount(&disk);
+        let root = fs.root();
+        let payload: Vec<u8> = (0..1536u32).map(|value| (value % 251) as u8).collect();
+        let mut writer = fs.create_writer(&disk, root, "frag.bin").unwrap();
+        writer.write(&disk, &payload).unwrap();
+        writer.finish(&disk).unwrap();
+        assert_eq!(read_file(&fs, &disk, root, "frag.bin"), payload);
+        assert_eq!(disk.sector(bitmap_lba)[0], 0xFF);
+        let fat = disk.sector(1);
+        let link = |cluster: u32| {
+            let at = cluster as usize * 4;
+            u32::from_le_bytes(fat[at..at + 4].try_into().unwrap())
+        };
+        assert_eq!(link(5), 7);
+        assert_eq!(link(7), 9);
+        assert_eq!(link(9), 0xFFFF_FFFF);
+
+        let small = vec![0x33u8; 512];
+        let mut writer = fs.create_writer(&disk, root, "frag.bin").unwrap();
+        writer.write(&disk, &small).unwrap();
+        writer.finish(&disk).unwrap();
+
+        let fat = disk.sector(1);
+        let link = |cluster: u32| {
+            let at = cluster as usize * 4;
+            u32::from_le_bytes(fat[at..at + 4].try_into().unwrap())
+        };
+        assert_eq!(link(5), 0xFFFF_FFFF);
+        assert_eq!(disk.sector(bitmap_lba)[0], 0x5F);
+        assert_eq!(read_file(&fs, &disk, root, "frag.bin"), small);
+        let root_sector = disk.sector(HEAP_LBA);
+        assert_eq!(root_sector[97] & 0x03, 0x01);
+    }
+
+    #[test]
     fn creates_directory_and_file_inside() {
         let disk = build_image();
         let fs = mount(&disk);
@@ -486,6 +731,36 @@ mod tests {
         assert_eq!(root_entries.len(), 1);
         assert!(root_entries[0].is_dir);
         assert_eq!(root_entries[0].name, "sub");
+    }
+
+    #[test]
+    fn deletes_empty_directory_and_rejects_non_empty() {
+        let disk = build_image();
+        let fs = mount(&disk);
+        let root = fs.root();
+        fs.create_dir(&disk, root, "empty").unwrap();
+        fs.delete_dir(&disk, root, "empty").unwrap();
+        assert_eq!(
+            fs.lookup(&disk, root, "empty").unwrap_err(),
+            FsError::NotFound
+        );
+
+        let sub = fs.create_dir(&disk, root, "sub").unwrap();
+        fs.write_file(&disk, sub, "inner.bin", b"inner").unwrap();
+        assert_eq!(
+            fs.delete_dir(&disk, root, "sub").unwrap_err(),
+            FsError::DirNotEmpty
+        );
+
+        fs.write_file(&disk, root, "file.bin", b"x").unwrap();
+        assert_eq!(
+            fs.delete_dir(&disk, root, "file.bin").unwrap_err(),
+            FsError::NotDir
+        );
+        assert_eq!(
+            fs.delete_dir(&disk, root, "missing").unwrap_err(),
+            FsError::NotFound
+        );
     }
 
     #[test]
@@ -637,11 +912,11 @@ mod tests {
         let root = fs.root();
 
         let created = ensure_dir(&fs, &disk, root, &[], &parse("docs/notes")).unwrap();
-        assert_eq!(join(0, &created.stack), "A:\\docs\\notes\\");
+        assert_eq!(format_path(0, &created.stack), "A:\\docs\\notes\\");
         assert!(fs.read_dir(&disk, created.dir).unwrap().is_empty());
 
         let again = ensure_dir(&fs, &disk, root, &[], &parse("docs/notes")).unwrap();
-        assert_eq!(join(0, &again.stack), "A:\\docs\\notes\\");
+        assert_eq!(format_path(0, &again.stack), "A:\\docs\\notes\\");
 
         fs.write_file(&disk, again.dir, "readme.txt", b"nested").unwrap();
 
@@ -651,15 +926,25 @@ mod tests {
         );
 
         let parent = resolve(&fs, &disk, root, &[], &parse("docs/notes/")).unwrap();
-        assert_eq!(join(0, &parent.stack), "A:\\docs\\notes\\");
+        assert_eq!(format_path(0, &parent.stack), "A:\\docs\\notes\\");
         assert_eq!(read_file(&fs, &disk, parent.dir, "readme.txt"), b"nested");
+
+        let one_up = resolve(&fs, &disk, parent.dir, &parent.stack, &parse("..")).unwrap();
+        assert_eq!(format_path(0, &one_up.stack), "A:\\docs\\");
+        assert_eq!(one_up.dir, parent.stack[1].1);
 
         let up = resolve(&fs, &disk, parent.dir, &parent.stack, &parse("../..")).unwrap();
         assert_eq!(up.dir, root);
         assert!(up.stack.is_empty());
+        let deep = resolve(&fs, &disk, root, &[], &parse("docs/notes/")).unwrap();
+        let back = resolve(&fs, &disk, deep.dir, &deep.stack, &parse("..")).unwrap();
+        assert_eq!(format_path(0, &back.stack), "A:\\docs\\");
+        let absolute = resolve(&fs, &disk, root, &[], &parse("\\docs\\notes\\")).unwrap();
+        let back_absolute = resolve(&fs, &disk, absolute.dir, &absolute.stack, &parse("..")).unwrap();
+        assert_eq!(format_path(0, &back_absolute.stack), "A:\\docs\\");
 
         let absolute = resolve(&fs, &disk, parent.dir, &parent.stack, &parse("\\docs")).unwrap();
-        assert_eq!(join(0, &absolute.stack), "A:\\docs\\");
+        assert_eq!(format_path(0, &absolute.stack), "A:\\docs\\");
 
         let clamped = resolve(
             &fs,
@@ -694,6 +979,12 @@ mod tests {
         fs.write_file(&disk, root, "hello.txt", b"hello exfat").unwrap();
         let sub = fs.create_dir(&disk, root, "sub").unwrap();
         fs.write_file(&disk, sub, "inner.bin", b"inner").unwrap();
+        let payload: Vec<u8> = (0..1500u32).map(|value| (value % 251) as u8).collect();
+        let mut writer = fs.create_writer(&disk, root, "stream.bin").unwrap();
+        for chunk in payload.chunks(400) {
+            writer.write(&disk, chunk).unwrap();
+        }
+        writer.finish(&disk).unwrap();
         let data = disk.data.borrow();
         std::fs::create_dir_all("target").unwrap();
         std::fs::write("target/exfat_unit.img", data.as_slice()).unwrap();

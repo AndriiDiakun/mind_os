@@ -13,6 +13,7 @@ use crate::kernel::drivers::block::{BlockDevice, SECTOR_SIZE};
 use crate::kernel::drivers::pci;
 use crate::kernel::fs::FsError;
 use crate::kernel::interrupts::{apic, dispatch, idt};
+use crate::kernel::memory::paging::kpti;
 use crate::kernel::task::{block_on, wait_until};
 use crate::kernel::utils::bootlog;
 use crate::kernel::utils::sync::SpinMutex;
@@ -167,10 +168,10 @@ impl AhciDrive {
             return None;
         }
 
-        regs.write(PORT_CLB, memory.clb() as u32);
-        regs.write(PORT_CLBU, 0);
-        regs.write(PORT_FB, memory.fb() as u32);
-        regs.write(PORT_FBU, 0);
+        regs.write(PORT_CLB, split_address(memory.clb() as u64).0);
+        regs.write(PORT_CLBU, split_address(memory.clb() as u64).1);
+        regs.write(PORT_FB, split_address(memory.fb() as u64).0);
+        regs.write(PORT_FBU, split_address(memory.fb() as u64).1);
         regs.write(PORT_IS, 0xFFFF_FFFF);
         regs.write(PORT_CMD, regs.read(PORT_CMD) | PORT_CMD_FRE);
         regs.write(PORT_CMD, regs.read(PORT_CMD) | PORT_CMD_ST);
@@ -231,7 +232,7 @@ impl AhciDrive {
         let table = self.memory.table() as *mut CommandTable;
         let fis = build_command_fis(command, device, lba, count, lba48);
         unsafe {
-            (*table).program(&fis, data as u32, (count as usize * SECTOR_SIZE - 1) as u32);
+            (*table).program(&fis, data as u64, (count as usize * SECTOR_SIZE - 1) as u32);
         }
 
         let clb = self.memory.clb();
@@ -270,6 +271,23 @@ impl AhciDrive {
             (command, 0xE0 | ((lba >> 24) & 0x0F) as u8, false)
         };
         self.transfer(command, device, lba as u64, count, lba48, data)
+    }
+
+    fn flush(&self) -> bool {
+        let table = self.memory.table() as *mut CommandTable;
+        let fis = build_command_fis(ATA_CMD_FLUSH_CACHE_EXT, 0xE0, 0, 0, true);
+        unsafe {
+            (*table).program(&fis, 0, 0);
+        }
+        let clb = self.memory.clb();
+        unsafe {
+            core::ptr::write_volatile(clb as *mut u32, CMD_HEADER_OPTS_CFL_READ);
+            core::ptr::write_volatile((clb + 4) as *mut u32, 0);
+            core::ptr::write_volatile((clb + PORT_CTBA) as *mut u64, self.memory.table() as u64);
+        }
+        self.port.write(PORT_IS, 0xFFFF_FFFF);
+        self.port.write(PORT_CI, 1);
+        self.wait_command_done() && self.port.read(PORT_TFD) & PORT_TFD_ERR == 0
     }
 
     fn wait_command_done(&self) -> bool {
@@ -370,6 +388,12 @@ impl BlockDevice for AhciDrive {
         }
         Ok(())
     }
+
+    fn sync(&self) {
+        if !self.flush() {
+            bootlog::log(&format!("AHCI: drive {} flush failed\n", self.id));
+        }
+    }
 }
 
 pub fn detect(start_id: u8) -> Vec<Box<dyn BlockDevice>> {
@@ -440,14 +464,18 @@ pub fn detect(start_id: u8) -> Vec<Box<dyn BlockDevice>> {
 }
 
 extern "x86-interrupt" fn irq_handler(_frame: InterruptStackFrame) {
-    let _guard = dispatch::enter(dispatch::CLASS_DEVICE);
-    for addr in PORT_IS_ADDRS.lock().iter() {
-        unsafe {
-            let pending = read_volatile(*addr as *const u32);
-            if pending != 0 {
-                write_volatile(*addr as *mut u32, pending);
+    let from_user = kpti::enter_from();
+    {
+        let _guard = dispatch::enter(dispatch::CLASS_DEVICE);
+        for addr in PORT_IS_ADDRS.lock().iter() {
+            unsafe {
+                let pending = read_volatile(*addr as *const u32);
+                if pending != 0 {
+                    write_volatile(*addr as *mut u32, pending);
+                }
             }
         }
+        apic::end_of_interrupt();
     }
-    apic::send_eoi();
+    kpti::leave_to(from_user);
 }

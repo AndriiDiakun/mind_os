@@ -1,4 +1,3 @@
-use alloc::string::String;
 use alloc::vec::Vec;
 use crate::kernel::drivers::block::BlockDevice;
 use crate::kernel::fs::volume::FileReader;
@@ -11,7 +10,6 @@ use super::runlist::{self, Run};
 const READAHEAD_BYTES: usize = 128 * 512;
 
 pub struct NtfsReader {
-    name: String,
     part_start: u32,
     cluster_size: u32,
     runs: Vec<Run>,
@@ -28,14 +26,12 @@ impl NtfsReader {
         record: &FileRecord,
         part_start: u32,
         boot: &Boot,
-        name: String,
     ) -> Result<Self, FsError> {
         let Some(data) = attr::data(record) else {
-            return Ok(Self::empty(name, part_start, boot));
+            return Ok(Self::empty(part_start, boot));
         };
         if let Some(value) = &data.resident {
             return Ok(Self {
-                name,
                 part_start,
                 cluster_size: boot.cluster_size,
                 runs: Vec::new(),
@@ -51,7 +47,6 @@ impl NtfsReader {
             return Err(FsError::Corrupt);
         };
         Ok(Self {
-            name,
             part_start,
             cluster_size: boot.cluster_size,
             runs: non_resident.runs.clone(),
@@ -64,9 +59,8 @@ impl NtfsReader {
         })
     }
 
-    fn empty(name: String, part_start: u32, boot: &Boot) -> Self {
+    fn empty(part_start: u32, boot: &Boot) -> Self {
         Self {
-            name,
             part_start,
             cluster_size: boot.cluster_size,
             runs: Vec::new(),
@@ -110,10 +104,6 @@ impl NtfsReader {
 }
 
 impl FileReader for NtfsReader {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
     fn size(&self) -> u64 {
         self.data_size
     }

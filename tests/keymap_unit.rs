@@ -11,6 +11,8 @@ fn ps2_and_hid_agree_on_letters() {
     assert_eq!(hid_physical(0x04), Some(PhysicalKey::KeyA));
     assert_eq!(ps2_physical(0x32), Some(PhysicalKey::KeyM));
     assert_eq!(hid_physical(0x10), Some(PhysicalKey::KeyM));
+    assert_eq!(hid_physical(0x64), Some(PhysicalKey::Backslash));
+    assert_eq!(ps2_physical(0x56), Some(PhysicalKey::Backslash));
 }
 
 #[test]
@@ -57,7 +59,9 @@ fn ukrainian_letters_follow_physical_rows() {
     assert_eq!(char_for(uk, PhysicalKey::KeyA, false, false), 'ф');
     assert_eq!(char_for(uk, PhysicalKey::Semicolon, false, false), 'ж');
     assert_eq!(char_for(uk, PhysicalKey::Quote, false, false), 'є');
-    assert_eq!(char_for(uk, PhysicalKey::Backslash, false, false), 'ґ');
+    assert_eq!(char_for(uk, PhysicalKey::Backslash, false, false), '\\');
+    assert_eq!(char_for(uk, PhysicalKey::Backslash, true, false), '|');
+    assert_eq!(char_for(uk, PhysicalKey::Grave, true, false), 'ґ');
     assert_eq!(char_for(uk, PhysicalKey::Slash, false, false), '.');
     assert_eq!(char_for(uk, PhysicalKey::Slash, true, false), ',');
 }

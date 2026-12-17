@@ -5,7 +5,8 @@ use crate::kernel::drivers::block::BlockDevice;
 use crate::kernel::fs::{eq_ignore_case, FsError};
 use super::dir::{short_display_name, short_name_checksum, LFN_UNIT_OFFSETS};
 use super::{
-    dos_date, dos_time, DirSlot, FatFs, LocatedEntry, ATTR_DIRECTORY, ATTR_LFN, LFN_SEQ_FIRST,
+    dos_date, dos_time, DirSlot, FatFs, LocatedEntry, ATTR_DIRECTORY, ATTR_LFN,
+    LFN_SEQ_FIRST,
 };
 
 fn assemble_short(base: &str, ext: &str) -> [u8; 11] {
@@ -105,6 +106,7 @@ impl FatFs {
             self.write_fat_entry(drive, chain[needed - 1], self.eoc())?;
             self.free_chain(drive, chain[needed])?;
         }
+        drive.sync();
         Ok(())
     }
 
@@ -134,7 +136,7 @@ impl FatFs {
         entry[26..28].copy_from_slice(&((cluster & 0xFFFF) as u16).to_le_bytes());
     }
 
-    fn update_dir_entry(
+    pub(crate) fn update_dir_entry(
         &self,
         drive: &dyn BlockDevice,
         located: &LocatedEntry,

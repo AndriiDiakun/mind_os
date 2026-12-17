@@ -44,17 +44,6 @@ pub fn parse(input: &str) -> PathSpec {
     }
 }
 
-pub fn join(drive: u8, stack: &[(String, NodeId)]) -> String {
-    let mut path = String::new();
-    path.push((b'A' + (drive % 26)) as char);
-    path.push_str(":\\");
-    for (name, _) in stack {
-        path.push_str(name);
-        path.push('\\');
-    }
-    path
-}
-
 pub fn split_parent(spec: &PathSpec) -> Option<(PathSpec, String)> {
     let (name, rest) = spec.segments.split_last()?;
     if name == ".." {

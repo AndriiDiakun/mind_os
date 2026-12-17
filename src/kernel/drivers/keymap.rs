@@ -181,8 +181,8 @@ const UK: [KeyChars; PHYSICAL_KEYS] = [
     letter('д', 'Д'),
     letter('ж', 'Ж'),
     letter('є', 'Є'),
-    plain('\'', '₴'),
-    letter('ґ', 'Ґ'),
+    plain('\'', 'ґ'),
+    plain('\\', '|'),
     letter('я', 'Я'),
     letter('ч', 'Ч'),
     letter('с', 'С'),
@@ -263,6 +263,7 @@ pub fn ps2_physical(code: u8) -> Option<PhysicalKey> {
         0x34 => PhysicalKey::Period,
         0x35 => PhysicalKey::Slash,
         0x39 => PhysicalKey::Space,
+        0x56 => PhysicalKey::Backslash,
         _ => return None,
     })
 }
@@ -323,6 +324,8 @@ pub fn hid_physical(usage: u8) -> Option<PhysicalKey> {
         0x36 => PhysicalKey::Comma,
         0x37 => PhysicalKey::Period,
         0x38 => PhysicalKey::Slash,
+        0x32 => PhysicalKey::Backslash,
+        0x64 => PhysicalKey::Backslash,
         _ => return None,
     })
 }

@@ -1,6 +1,7 @@
 use super::port::{inb, outb};
 use super::timer;
 use core::hint::spin_loop;
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 const INDEX: u16 = 0x70;
 const DATA: u16 = 0x71;
@@ -21,6 +22,10 @@ const UIP_WAIT_TSC: u64 = 1 << 33;
 const MIN_YEAR: u16 = 1980;
 const MAX_YEAR: u16 = 2107;
 const READ_ATTEMPTS: usize = 4;
+const CLOCK_CACHE_MS: u64 = 200;
+
+static CLOCK: AtomicU32 = AtomicU32::new(u32::MAX);
+static CLOCK_AT: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct DateTime {
@@ -55,12 +60,56 @@ pub fn wait_uip(expected: bool) -> bool {
 }
 
 pub fn seconds_of_day() -> u32 {
-    let _ = wait_uip(false);
-    let bcd = read(REG_B) & DM_BINARY == 0;
-    let hour = decode(bcd, read(REG_HOUR)) % 24;
-    let minute = decode(bcd, read(REG_MINUTE)) % 60;
-    let second = decode(bcd, read(REG_SECOND)) % 60;
-    hour * 3600 + minute * 60 + second
+    if !timer::has_time_source() {
+        return read_seconds_of_day();
+    }
+    let now = timer::uptime_ms();
+    let cached = CLOCK.load(Ordering::Relaxed);
+    if cached != u32::MAX
+        && now.saturating_sub(CLOCK_AT.load(Ordering::Relaxed)) < CLOCK_CACHE_MS
+    {
+        return cached;
+    }
+    let value = read_seconds_of_day();
+    CLOCK.store(value, Ordering::Relaxed);
+    CLOCK_AT.store(now, Ordering::Relaxed);
+    value
+}
+
+fn read_seconds_of_day() -> u32 {
+    let mut previous = None;
+    let mut last = 0;
+    for _ in 0..READ_ATTEMPTS {
+        let _ = wait_uip(false);
+        let status = read(REG_B);
+        let bcd = status & DM_BINARY == 0;
+        let hour = decode_hour(status, read(REG_HOUR), bcd);
+        let minute = decode(bcd, read(REG_MINUTE)) as u8;
+        let second = decode(bcd, read(REG_SECOND)) as u8;
+        if hour >= 24 || minute >= 60 || second >= 60 {
+            continue;
+        }
+        let value = u32::from(hour) * 3600 + u32::from(minute) * 60 + u32::from(second);
+        if previous == Some(value) {
+            return value;
+        }
+        previous = Some(value);
+        last = value;
+    }
+    last
+}
+
+fn decode_hour(status: u8, raw: u8, bcd: bool) -> u8 {
+    if status & HOUR_24 != 0 {
+        (decode(bcd, raw & !HOUR_PM) % 24) as u8
+    } else {
+        let hour = (decode(bcd, raw & !HOUR_PM) % 12) as u8;
+        if raw & HOUR_PM != 0 {
+            hour + 12
+        } else {
+            hour
+        }
+    }
 }
 
 pub fn now() -> Option<DateTime> {
@@ -80,16 +129,7 @@ fn read_datetime() -> DateTime {
     let status = read(REG_B);
     let bcd = status & DM_BINARY == 0;
     let hour_raw = read(REG_HOUR);
-    let hour = if status & HOUR_24 != 0 {
-        decode(bcd, hour_raw & !HOUR_PM)
-    } else {
-        let hour = decode(bcd, hour_raw & !HOUR_PM) % 12;
-        if hour_raw & HOUR_PM != 0 {
-            hour + 12
-        } else {
-            hour
-        }
-    };
+    let hour = u32::from(decode_hour(status, hour_raw, bcd));
     let year_two = decode(bcd, read(REG_YEAR));
     let century = decode(bcd, read(REG_CENTURY));
     let year = if (19..=21).contains(&century) {

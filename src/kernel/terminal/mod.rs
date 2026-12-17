@@ -10,23 +10,28 @@ pub mod theme;
 
 use alloc::format;
 use alloc::string::String;
-use alloc::vec;
 use alloc::vec::Vec;
 use embedded_graphics::geometry::{OriginDimensions, Point};
 use embedded_graphics::pixelcolor::Rgb888;
 use embedded_graphics::text::Text;
 use embedded_graphics::Drawable;
+use mindos_common::style::Style;
 use u8g2_fonts::fonts::{u8g2_font_10x20_t_cyrillic, u8g2_font_9x15_t_cyrillic};
 use u8g2_fonts::{FontRenderer, U8g2TextStyle};
+use crate::kernel::drivers::block::BlockDevice;
 use crate::kernel::drivers::cpu::CpuInfo;
 use crate::kernel::drivers::keys::Key;
-use crate::kernel::fs::entry::FsEntry;
-use crate::kernel::fs::{err_text, VfsManager};
+use crate::kernel::fs::{err_text, FsContext, VfsManager};
+use crate::kernel::services::{console, input};
 use crate::kernel::ui::Metrics;
+use crate::kernel::sysinfo;
+use crate::kernel::user;
 use crate::kernel::utils::i18n::{current_lang, set_lang, tr, Lang, Msg};
+use crate::kernel::utils::bootlog;
 use crate::kernel::utils::math::format_size;
 use crate::kernel::utils::text::wrap_px;
 use crate::kernel::utils::timer::uptime_ms;
+use mindos_common::format::{format_uptime_into, UptimeUnits};
 use crate::kernel::BootInfo;
 use commands::{execute_command, CommandOutput};
 use chip_layout::{ChipAction, Hover, Layout, Rect};
@@ -35,10 +40,33 @@ use editor::{Editor, EditorError};
 use pager::{Pager, PagerState};
 
 const INPUT_LIMIT: usize = 512;
+const SESSION_INPUT_LIMIT: usize = 255;
 const REPEAT_GAP_MS: u64 = 250;
 const REPEAT_DELAY_MS: u64 = 1000;
 const REPEAT_RAMP_MS: u64 = 400;
 const REPEAT_MAX_STEP: usize = 24;
+const SCROLLBACK_ROWS: usize = 512;
+const SCROLL_LINES_PER_DETENT: usize = 3;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ConsoleMode {
+    Recovery,
+    User,
+}
+
+pub enum SessionEnd {
+    Exit(u64),
+    Fault,
+}
+
+impl SessionEnd {
+    pub fn failed(&self) -> bool {
+        match self {
+            Self::Exit(code) => *code != 0,
+            Self::Fault => true,
+        }
+    }
+}
 
 pub fn body_top(ui: Metrics) -> i32 {
     ui.scale(92)
@@ -63,6 +91,18 @@ fn count_digits(mut value: usize) -> usize {
     digits
 }
 
+fn note_session_drop(reason: &str) {
+    use core::sync::atomic::{AtomicU32, Ordering};    static DROPS: AtomicU32 = AtomicU32::new(0);
+    let count = DROPS.fetch_add(1, Ordering::Relaxed);
+    if count < 8 {
+        bootlog::log(&format!(
+            "INPUT: session key dropped ({}) at {} ms\n",
+            reason,
+            uptime_ms()
+        ));
+    }
+}
+
 pub struct TerminalLine {
     pub text: String,
     pub color: Rgb888,
@@ -74,7 +114,14 @@ struct Selection {
     focus: (usize, usize),
 }
 
+struct EditSession {
+    pid: u32,
+    generation: u64,
+    context: FsContext,
+}
+
 const INPUT_HISTORY_LIMIT: usize = 5;
+const SESSION_HISTORY_LIMIT: usize = 8;
 
 #[derive(Default)]
 pub struct TerminalDirty {
@@ -87,6 +134,10 @@ pub struct TerminalDirty {
     pub editor: Option<Rect>,
 }
 
+fn compact_size(bytes: u64) -> String {
+    format_size(bytes).replace(' ', "")
+}
+
 pub struct KernelTerminal {
     history: Vec<TerminalLine>,
     input: String,
@@ -95,6 +146,7 @@ pub struct KernelTerminal {
     history_pos: Option<usize>,
     draft: String,
     capacity: usize,
+    history_scroll: usize,
     pager: Option<Pager>,
     auto_pager: bool,
     dirty: TerminalDirty,
@@ -116,11 +168,41 @@ pub struct KernelTerminal {
     editor: Option<Editor>,
     editor_notice: Option<(String, Rgb888)>,
     editor_esc_pending: bool,
+    edit_session: Option<EditSession>,
+    session: Option<user::Session>,
+    session_prompt: String,
+    session_hint: String,
+    session_live: bool,
+    progress_visible: bool,
+    progress_tick: u64,
+    session_tail: String,
+    session_history: Vec<String>,
+    session_pos: Option<usize>,
+    session_draft: String,
+    session_tail_style: Style,
+    session_exec: bool,
+    chat_esc_at: Option<u64>,
+    force_exit_at: Option<u64>,
+    hold_seen: bool,
+    mode: ConsoleMode,
+    ram_visible: bool,
+    ram_events: u64,
+    ram_text_cache: Option<String>,
 }
 
 impl KernelTerminal {
-    pub fn new(capacity: usize, metrics: Metrics, screen_w: i32, screen_h: i32) -> Self {
+    pub fn new(
+        capacity: usize,
+        metrics: Metrics,
+        screen_w: i32,
+        screen_h: i32,
+    ) -> Self {
         let text_px = (screen_w - 2 * metrics.scale(40)).max(8);
+        let char_px = metrics
+            .terminal_char_w('M')
+            .max(metrics.terminal_char_w('Ш'))
+            .max(1);
+        console::set_columns((text_px / char_px).max(1) as usize);
         let layout = dashboard::layout(metrics, screen_w, screen_h);
         Self {
             history: Vec::new(),
@@ -130,6 +212,7 @@ impl KernelTerminal {
             history_pos: None,
             draft: String::new(),
             capacity: capacity.max(1),
+            history_scroll: 0,
             pager: None,
             auto_pager: false,
             dirty: TerminalDirty {
@@ -154,7 +237,48 @@ impl KernelTerminal {
             editor: None,
             editor_notice: None,
             editor_esc_pending: false,
+            edit_session: None,
+            session: None,
+            session_prompt: String::new(),
+            session_hint: String::new(),
+            session_live: false,
+            progress_visible: false,
+            progress_tick: 0,
+            session_tail: String::new(),
+            session_history: Vec::new(),
+            session_pos: None,
+            session_draft: String::new(),
+            session_tail_style: Style::Text,
+            session_exec: false,
+            chat_esc_at: None,
+            force_exit_at: None,
+            hold_seen: false,
+            mode: ConsoleMode::Recovery,
+            ram_visible: console::ram_visible(),
+            ram_events: 0,
+            ram_text_cache: None,
         }
+    }
+
+    pub fn set_mode(&mut self, mode: ConsoleMode) {
+        if self.mode != mode {
+            self.mode = mode;
+            self.dirty.full = true;
+        }
+    }
+
+    pub fn mode(&self) -> ConsoleMode {
+        self.mode
+    }
+
+    pub fn enter_recovery(&mut self) {
+        self.mode = ConsoleMode::Recovery;
+        console::set_input_hold(false);
+        self.clear();
+    }
+
+    pub fn pager_active(&self) -> bool {
+        self.pager.is_some()
     }
 
     pub fn take_dirty(&mut self) -> TerminalDirty {
@@ -205,7 +329,11 @@ impl KernelTerminal {
     }
 
     pub fn dashboard_visible(&self) -> bool {
-        self.editor.is_none() && self.history.is_empty() && self.pager.is_none()
+        self.mode == ConsoleMode::Recovery
+            && self.editor.is_none()
+            && self.history.is_empty()
+            && self.pager.is_none()
+            && self.session.is_none()
     }
 
     pub fn invalidate(&mut self) {
@@ -221,19 +349,84 @@ impl KernelTerminal {
 
     fn push_row(&mut self, text: String, color: Rgb888) {
         let index = self.history.len();
-        while self.history.len() >= self.capacity {
+        while self.history.len() >= self.capacity + SCROLLBACK_ROWS {
             self.history.remove(0);
             self.selection = None;
             self.dirty.full = true;
         }
+        if self.history_scroll > 0 {
+            self.history_scroll = self.history_scroll.saturating_add(1);
+        }
         self.history.push(TerminalLine { text, color });
+        self.history_scroll = self.history_scroll.min(self.max_scroll());
         if !self.dirty.full {
-            self.dirty.lines_from = Some(self.dirty.lines_from.unwrap_or(index).min(index));
+            let from = if self.history_scroll == 0 && self.history_rows() > self.capacity {
+                self.history_start()
+            } else {
+                index
+            };
+            self.dirty.lines_from = Some(self.dirty.lines_from.unwrap_or(from).min(from));
         }
     }
 
+    fn history_rows(&self) -> usize {
+        self.history.len()
+            + usize::from(self.session_live && !self.session_tail.is_empty())
+    }
+
+    fn max_scroll(&self) -> usize {
+        self.history_rows().saturating_sub(self.capacity)
+    }
+
+    fn history_start(&self) -> usize {
+        let rows = self.history_rows();
+        let scroll = self.history_scroll.min(rows.saturating_sub(self.capacity));
+        rows.saturating_sub(self.capacity + scroll)
+    }
+
+    fn scroll_steps(&mut self, lines: usize, up: bool) {
+        if self.pager.is_some() || self.editor.is_some() || lines == 0 {
+            return;
+        }
+        if up {
+            self.history_scroll = self.history_scroll.saturating_add(lines).min(self.max_scroll());
+        } else {
+            self.history_scroll = self.history_scroll.saturating_sub(lines);
+        }
+        self.dirty.full = true;
+    }
+
+    pub fn scroll_by(&mut self, detents: i32) {
+        if detents == 0 {
+            return;
+        }
+        let lines = (detents.unsigned_abs().min(16) as usize) * SCROLL_LINES_PER_DETENT;
+        self.scroll_steps(lines, detents > 0);
+    }
+
+    fn scroll_page(&mut self, up: bool) {
+        let lines = self.capacity.saturating_sub(1).max(1);
+        self.scroll_steps(lines, up);
+    }
+
     pub fn clear(&mut self) {
+        self.clear_screen();
+        self.session = None;
+        self.session_prompt.clear();
+        self.session_hint.clear();
+        console::clear_session_text();
+    }
+
+    fn clear_screen(&mut self) {
+        if let Some(session) = self.edit_session.take() {
+            user::sched::wake_edit(
+                session.pid,
+                user::abi::errno(user::abi::EAGAIN),
+                session.generation,
+            );
+        }
         self.history.clear();
+        self.history_scroll = 0;
         self.selection = None;
         self.left_down = false;
         self.selecting = false;
@@ -241,6 +434,14 @@ impl KernelTerminal {
         self.editor = None;
         self.editor_notice = None;
         self.editor_esc_pending = false;
+        self.session_tail.clear();
+        self.session_tail_style = Style::Text;
+        self.session_hint.clear();
+        self.session_live = false;
+        self.input.clear();
+        self.cursor = 0;
+        self.history_pos = None;
+        self.draft.clear();
         self.dirty = TerminalDirty {
             full: true,
             ..TerminalDirty::default()
@@ -270,7 +471,7 @@ impl KernelTerminal {
                     });
                 }
                 if items.is_empty() {
-                    self.push_line(String::from(tr(Msg::NoDrivesDetected)), theme::RED);
+                    self.push_line(String::from(tr(Msg::NoDrivesDetected)), theme::red());
                     return;
                 }
             }
@@ -309,11 +510,11 @@ impl KernelTerminal {
         }
     }
 
-    fn apply_menu(&mut self, action: MenuAction, vfs: &mut VfsManager) {
+    fn apply_menu(&mut self, action: MenuAction, vfs: &VfsManager) {
         match action {
             MenuAction::Drive(id) => {
                 if let Err(err) = vfs.switch_drive(id) {
-                    self.push_line(String::from(err_text(err)), theme::RED);
+                    self.push_line(String::from(err_text(err)), theme::red());
                 }
             }
             MenuAction::Lang(lang) => set_lang(lang),
@@ -326,14 +527,15 @@ impl KernelTerminal {
         key: Key,
         cpu_info: &CpuInfo,
         boot_info: &BootInfo,
-        vfs: &mut VfsManager,
+        vfs: &VfsManager,
+        display: &mut crate::kernel::drivers::display::KernelDisplay,
     ) {
         if self.editor.is_some() {
             self.handle_editor_key(key, vfs);
             return;
         }
         if self.pager.is_some() {
-            self.handle_pager_key(key, vfs);
+            self.handle_pager_key(key);
             return;
         }
         self.close_menu();
@@ -347,7 +549,7 @@ impl KernelTerminal {
                 self.record_history(&entered);
                 self.history_pos = None;
                 self.draft.clear();
-                self.enter(entered, cpu_info, boot_info, vfs);
+                self.enter(entered, cpu_info, boot_info, vfs, display);
             }
             Key::Char(c) if !c.is_control() => {
                 if line_edit::insert(&mut self.input, &mut self.cursor, c, INPUT_LIMIT) {
@@ -393,9 +595,11 @@ impl KernelTerminal {
                 self.history_next();
                 self.dirty.input = true;
             }
+            Key::PageUp => self.scroll_page(true),
+            Key::PageDown => self.scroll_page(false),
             Key::Copy => self.copy_or_last(),
             Key::Paste => self.paste(),
-            Key::Escape | Key::Tab | Key::Save | Key::Layout | Key::Char(_) => {}
+            Key::Escape | Key::Tab | Key::Save | Key::Layout | Key::F11 | Key::Char(_) => {}
         }
     }
 
@@ -413,24 +617,76 @@ impl KernelTerminal {
                 self.dirty.full = true;
             }
             Err(EditorError::TooLarge) => {
-                self.push_line(String::from(tr(Msg::EditorTooLarge)), theme::RED);
+                self.push_line(String::from(tr(Msg::EditorTooLarge)), theme::red());
             }
             Err(EditorError::Binary) => {
-                self.push_line(String::from(tr(Msg::EditorBinary)), theme::RED);
+                self.push_line(String::from(tr(Msg::EditorBinary)), theme::red());
             }
         }
     }
 
-    fn handle_editor_key(&mut self, key: Key, vfs: &mut VfsManager) {
+    pub fn start_user_edit(&mut self, job: user::edit::Job) {
+        match Editor::from_bytes(job.path, &job.content) {
+            Ok(mut editor) => {
+                let rows = self.editor_rows();
+                editor.ensure_visible(rows);
+                self.editor = Some(editor);
+                self.edit_session = Some(EditSession {
+                    pid: job.pid,
+                    generation: job.generation,
+                    context: job.context,
+                });
+                self.editor_notice = None;
+                self.editor_esc_pending = false;
+                self.menu = None;
+                let hover = self.hover;
+                self.mark_hover(hover, None);
+                self.dirty.full = true;
+            }
+            Err(EditorError::TooLarge) => {
+                self.push_line(String::from(tr(Msg::EditorTooLarge)), theme::red());
+                user::sched::wake_edit(job.pid, user::abi::errno(user::abi::EFBIG), job.generation);
+            }
+            Err(EditorError::Binary) => {
+                self.push_line(String::from(tr(Msg::EditorBinary)), theme::red());
+                user::sched::wake_edit(job.pid, user::abi::errno(user::abi::EINVAL), job.generation);
+            }
+        }
+    }
+
+    pub fn text_editor_active(&self) -> bool {
+        self.editor.is_some()
+    }
+
+    pub fn blink_editor(&mut self) {
+        if let Some(editor) = self.editor.as_ref() {
+            let row = editor.row();
+            let region = self.editor_row_rect(row);
+            self.mark_editor(region);
+        }
+    }
+
+    fn finish_edit_session(&mut self, code: u64) {
+        if let Some(session) = self.edit_session.take() {
+            user::sched::wake_edit(session.pid, code, session.generation);
+        }
+    }
+
+    fn handle_editor_key(&mut self, key: Key, vfs: &VfsManager) {
         if key == Key::Save {
             self.save_editor(vfs);
             return;
         }
+        let repeat = if key == Key::Backspace {
+            self.backspace_step(uptime_ms())
+        } else {
+            1
+        };
         let modified = self.editor.as_ref().map_or(false, |editor| editor.modified());
         if key == Key::Escape {
             if modified && !self.editor_esc_pending {
                 self.editor_esc_pending = true;
-                self.editor_notice = Some((String::from(tr(Msg::EditorUnsaved)), theme::LAVENDER));
+                self.editor_notice = Some((String::from(tr(Msg::EditorUnsaved)), theme::lavender()));
                 let region = self.editor_status_rect();
                 self.mark_editor(region);
                 return;
@@ -439,6 +695,7 @@ impl KernelTerminal {
             self.editor_notice = None;
             self.editor_esc_pending = false;
             self.dirty.full = true;
+            self.finish_edit_session(0);
             return;
         }
         self.editor_esc_pending = false;
@@ -463,7 +720,9 @@ impl KernelTerminal {
                     editor.insert_spaces(4);
                 }
                 Key::Backspace => {
-                    editor.backspace();
+                    for _ in 0..repeat {
+                        editor.backspace();
+                    }
                 }
                 Key::Delete => {
                     editor.delete();
@@ -500,7 +759,7 @@ impl KernelTerminal {
                     self.clipboard = copied;
                     notice = Some(tr(Msg::EditorCopied));
                 }
-                Key::Escape | Key::Save | Key::Layout => {}
+                Key::Escape | Key::Save | Key::Layout | Key::F11 | Key::PageUp | Key::PageDown => {}
             }
             let structural = editor.line_count() != before_lines;
             let scrolled = editor.ensure_visible(rows);
@@ -508,7 +767,7 @@ impl KernelTerminal {
         };
         let (before_row, after_row, structural, scrolled, notice) = outcome;
         if let Some(text) = notice {
-            self.editor_notice = Some((String::from(text), theme::TEAL));
+            self.editor_notice = Some((String::from(text), theme::teal()));
         }
         if structural {
             let region = self.editor_body_rect();
@@ -526,23 +785,27 @@ impl KernelTerminal {
         self.mark_editor(region);
     }
 
-    fn save_editor(&mut self, vfs: &mut VfsManager) {
+    fn save_editor(&mut self, vfs: &VfsManager) {
         let Some(editor) = self.editor.as_ref() else {
             return;
         };
         let path = String::from(editor.path());
         let data = editor.to_bytes();
-        match vfs.write_file(&path, &data) {
+        let saved = match self.edit_session.as_ref() {
+            Some(session) => vfs.write_file_in(&session.context, &path, &data),
+            None => vfs.write_file(&path, &data),
+        };
+        match saved {
             Ok(()) => {
                 if let Some(editor) = self.editor.as_mut() {
                     editor.mark_saved();
                 }
                 let mut msg = String::from(tr(Msg::EditorSavedPrefix));
                 msg.push_str(&path);
-                self.editor_notice = Some((msg, theme::GREEN));
+                self.editor_notice = Some((msg, theme::green()));
             }
             Err(err) => {
-                self.editor_notice = Some((String::from(err_text(err)), theme::RED));
+                self.editor_notice = Some((String::from(err_text(err)), theme::red()));
             }
         }
         self.editor_esc_pending = false;
@@ -569,7 +832,7 @@ impl KernelTerminal {
         let digits = self
             .editor
             .as_ref()
-            .map_or(1, |editor| count_digits(editor.line_count()));
+            .map_or(2, |editor| count_digits(editor.line_count()).max(2));
         self.left_x() + (digits as i32 + 1) * self.metrics.terminal_char_w('0')
     }
 
@@ -606,6 +869,22 @@ impl KernelTerminal {
         row.min(editor.line_count().saturating_sub(1))
     }
 
+    fn backspace_step(&mut self, now: u64) -> usize {
+        let gap = now.saturating_sub(self.backspace_last_ms);
+        self.backspace_hold_ms = if gap > REPEAT_GAP_MS {
+            0
+        } else {
+            self.backspace_hold_ms.saturating_add(gap)
+        };
+        self.backspace_last_ms = now;
+        if self.backspace_hold_ms < REPEAT_DELAY_MS {
+            1
+        } else {
+            (1 + ((self.backspace_hold_ms - REPEAT_DELAY_MS) / REPEAT_RAMP_MS) as usize)
+                .min(REPEAT_MAX_STEP)
+        }
+    }
+
     fn mark_editor(&mut self, region: Rect) {
         if region.w <= 0 || region.h <= 0 {
             return;
@@ -617,19 +896,7 @@ impl KernelTerminal {
     }
 
     fn backspace(&mut self, now: u64) {
-        let gap = now.saturating_sub(self.backspace_last_ms);
-        self.backspace_hold_ms = if gap > REPEAT_GAP_MS {
-            0
-        } else {
-            self.backspace_hold_ms.saturating_add(gap)
-        };
-        self.backspace_last_ms = now;
-        let step = if self.backspace_hold_ms < REPEAT_DELAY_MS {
-            1
-        } else {
-            (1 + ((self.backspace_hold_ms - REPEAT_DELAY_MS) / REPEAT_RAMP_MS) as usize)
-                .min(REPEAT_MAX_STEP)
-        };
+        let step = self.backspace_step(now);
         let mut removed = false;
         for _ in 0..step {
             if !line_edit::backspace(&mut self.input, &mut self.cursor) {
@@ -696,20 +963,29 @@ impl KernelTerminal {
         entered: String,
         cpu_info: &CpuInfo,
         boot_info: &BootInfo,
-        vfs: &mut VfsManager,
+        vfs: &VfsManager,
+        display: &mut crate::kernel::drivers::display::KernelDisplay,
     ) {
         self.cursor = 0;
+        self.history_scroll = 0;
         if self.history.is_empty() {
             self.dirty.full = true;
         }
-        self.push_line(String::new(), theme::TEXT);
+        self.push_line(String::new(), theme::text());
         let mut cmd_line = String::from(PROMPT);
         cmd_line.push_str(&entered);
-        self.push_line(cmd_line, theme::TEAL);
-        self.push_line(String::new(), theme::TEXT);
+        self.push_line(cmd_line, theme::teal());
+        self.push_line(String::new(), theme::text());
 
         self.last_output.clear();
-        match execute_command(&entered, cpu_info, boot_info, vfs) {
+        let mut started = 0u64;
+        let mut progress = |done: u64, total: u64| {
+            if started == 0 {
+                started = uptime_ms();
+            }
+            self.paint_scan_progress(display, done, total, started);
+        };
+        match execute_command(&entered, cpu_info, boot_info, vfs, &mut progress) {
             CommandOutput::Single(text, color) => {
                 self.last_output.push(text.clone());
                 self.push_line(text, color)
@@ -717,123 +993,476 @@ impl KernelTerminal {
             CommandOutput::Multiple(lines) => {
                 self.last_output
                     .extend(lines.iter().map(|(text, _)| text.clone()));
-                self.emit_output(lines, vfs)
-            }
-            CommandOutput::DirListing { title, entries } => {
-                let (header, rows) = self.render_listing(title, entries);
-                self.last_output
-                    .extend(header.iter().chain(rows.iter()).map(|(text, _)| text.clone()));
-                self.emit_listing(header, rows, vfs);
+                self.emit_output(lines)
             }
             CommandOutput::Clear => {
                 self.last_output.clear();
                 self.clear()
             }
-            CommandOutput::StartPager { reader } => {
-                if reader.size() == 0 {
-                    let msg = String::from(tr(Msg::EmptyFile));
-                    self.last_output.push(msg.clone());
-                    self.push_line(msg, theme::OVERLAY);
-                } else {
-                    let mut header = String::from(tr(Msg::CatHeaderPrefix));
-                    header.push_str(reader.name());
-                    header.push_str(" (");
-                    header.push_str(&format_size(reader.size()));
-                    header.push(')');
-                    self.last_output.push(header.clone());
-                    self.push_line(header, theme::MAUVE);
-
-                    let pager = Pager::file(reader, self.metrics, self.text_px);
-                    self.pager = Some(pager);
-                    self.dirty.full = true;
-                    self.fill_pager_page(vfs);
-                }
-            }
             CommandOutput::StartLogPager { lines } => {
                 self.last_output = lines.clone();
-                self.start_log_pager(lines, vfs, false);
+                self.start_log_pager(lines, false);
             }
             CommandOutput::StartEditor { path, content } => {
                 self.last_output.clear();
                 self.open_editor(path, content);
             }
+            CommandOutput::StartUser => {
+                self.last_output.clear();
+                self.input.clear();
+                self.cursor = 0;
+                self.session_tail.clear();
+                self.session_tail_style = Style::Text;
+                if let Err(err) = self.start_user_session(user::embedded_init(), "") {
+                    self.push_line(
+                        format!("{} {}", tr(Msg::UserFailed), err),
+                        theme::red(),
+                    );
+                }
+            }
         }
+        self.dirty.input = true;
+    }
+
+    pub fn session_active(&self) -> bool {
+        self.session.is_some()
+    }
+
+    pub fn chat_session(&self) -> bool {
+        self.session.is_some() && !self.session_hint.is_empty()
+    }
+
+    pub fn session_busy(&self) -> bool {
+        self.session.is_some() && console::session_busy()
+    }
+
+    pub fn progress_active(&self) -> bool {
+        console::progress_active()
+    }
+
+    pub fn request_chat_cancel(&mut self) {
+        let now = uptime_ms();
+        let busy = console::session_busy();
+        let second = self
+            .chat_esc_at
+            .is_some_and(|at| now.saturating_sub(at) < 2_000);
+        let exit = !busy || second;
+        console::request_session_cancel(exit);
+        self.chat_esc_at = Some(now);
+        if exit {
+            self.force_exit_at = Some(now.saturating_add(4_000));
+        }
+        bootlog::log(&format!(
+            "USER: chat escape busy {} code {}\n",
+            busy as u8,
+            if exit { 2 } else { 1 }
+        ));
+        input::reset();
+        self.dirty.input = true;
+    }
+
+    pub fn request_copy_cancel(&mut self) {
+        console::request_session_cancel(false);
+        input::reset();
+        self.dirty.input = true;
+    }
+
+    pub fn cancel_input(&mut self) {
+        if self.input.is_empty() {
+            return;
+        }
+        self.input.clear();
+        self.cursor = 0;
+        self.session_pos = None;
+        self.session_draft.clear();
+        input::replace_line(&self.input);
+        self.dirty.input = true;
+    }
+
+    pub fn watchdog_expired(&mut self) -> bool {
+        if !console::session_busy() {
+            self.chat_esc_at = None;
+            self.force_exit_at = None;
+            return false;
+        }
+        self.session.is_some()
+            && self.force_exit_at.is_some_and(|at| uptime_ms() >= at)
+    }
+
+    pub fn session_executed(&self) -> bool {
+        self.session_exec
+    }
+
+    pub fn start_user_session(
+        &mut self,
+        bytes: &[u8],
+        prompt: &str,
+    ) -> Result<(), &'static str> {
+        self.session = None;
+        console::clear_progress();
+        console::clear_session_text();
+        console::set_input_hold(true);
+        match user::start_session(bytes) {
+            Ok(session) => {
+                self.input.clear();
+                self.cursor = 0;
+                self.session_prompt = String::from(prompt);
+                self.session_hint.clear();
+                self.session_live = false;
+                self.session_tail.clear();
+                self.session_tail_style = Style::Text;
+                self.session_exec = false;
+                self.history_scroll = 0;
+                self.chat_esc_at = None;
+                self.force_exit_at = None;
+                self.hold_seen = false;
+                self.session = Some(session);
+                self.dirty.full = true;
+                Ok(())
+            }
+            Err(error) => Err(error.as_str()),
+        }
+    }
+
+    pub fn handle_session_key(&mut self, key: Key) {
+        if console::session_busy() {
+            note_session_drop("busy");
+            return;
+        }
+        if !self.chat_session() && console::input_hold() {
+            note_session_drop("hold");
+            match key {
+                Key::PageUp => self.scroll_page(true),
+                Key::PageDown => self.scroll_page(false),
+                _ => {}
+            }
+            return;
+        }
+        match key {
+            Key::PageUp => {
+                self.scroll_page(true);
+                return;
+            }
+            Key::PageDown => {
+                self.scroll_page(false);
+                return;
+            }
+            Key::Char(c) if !c.is_control() => {
+                if line_edit::insert(&mut self.input, &mut self.cursor, c, SESSION_INPUT_LIMIT) {
+                    input::replace_line(&self.input);
+                    self.session_pos = None;
+                    self.session_draft.clear();
+                    self.dirty.input = true;
+                }
+            }
+            Key::Backspace => {
+                if line_edit::backspace(&mut self.input, &mut self.cursor) {
+                    input::replace_line(&self.input);
+                    self.session_pos = None;
+                    self.session_draft.clear();
+                    self.dirty.input = true;
+                }
+            }
+            Key::Delete => {
+                if line_edit::delete(&mut self.input, &mut self.cursor) {
+                    input::replace_line(&self.input);
+                    self.session_pos = None;
+                    self.session_draft.clear();
+                    self.dirty.input = true;
+                }
+            }
+            Key::Left => {
+                let next = line_edit::prev_boundary(&self.input, self.cursor);
+                if next != self.cursor {
+                    self.cursor = next;
+                    self.dirty.input = true;
+                }
+            }
+            Key::Right => {
+                let next = line_edit::next_boundary(&self.input, self.cursor);
+                if next != self.cursor {
+                    self.cursor = next;
+                    self.dirty.input = true;
+                }
+            }
+            Key::Home => {
+                if self.cursor != 0 {
+                    self.cursor = 0;
+                    self.dirty.input = true;
+                }
+            }
+            Key::End => {
+                if self.cursor != self.input.len() {
+                    self.cursor = self.input.len();
+                    self.dirty.input = true;
+                }
+            }
+            Key::Up => self.session_previous(),
+            Key::Down => self.session_next(),
+            Key::Enter => {
+                for pending in console::drain_lines() {
+                    let color = theme::style_color(pending.style);
+                    self.push_line(pending.text, color);
+                }
+                let tail = console::take_tail();
+                if !self.input.is_empty() {
+                    if self.session_hint.is_empty() {
+                        let mut line = self.session_prompt.clone();
+                        line.push_str(&tail.text);
+                        line.push_str(&self.input);
+                        self.push_line(line, theme::teal());
+                        self.push_line(String::new(), theme::text());
+                    }
+                    self.record_session_history();
+                }
+                input::replace_line(&self.input);
+                input::push_key(key);
+                self.session_pos = None;
+                self.session_draft.clear();
+                self.session_tail.clear();
+                self.session_tail_style = Style::Text;
+                self.history_scroll = 0;
+                self.input.clear();
+                self.cursor = 0;
+                self.dirty.input = true;
+            }
+            _ => {}
+        }
+    }
+
+    fn record_session_history(&mut self) {
+        if self
+            .session_history
+            .last()
+            .is_some_and(|last| last == &self.input)
+        {
+            return;
+        }
+        if self.session_history.len() >= SESSION_HISTORY_LIMIT {
+            self.session_history.remove(0);
+        }
+        self.session_history.push(self.input.clone());
+    }
+
+    fn set_session_input(&mut self, text: String) {
+        self.input = text;
+        self.cursor = self.input.len();
+        input::replace_line(&self.input);
+        self.dirty.input = true;
+    }
+
+    fn session_previous(&mut self) {
+        if self.session_history.is_empty() {
+            return;
+        }
+        let next = match self.session_pos {
+            None => {
+                self.session_draft = self.input.clone();
+                self.session_history.len() - 1
+            }
+            Some(0) => 0,
+            Some(position) => position - 1,
+        };
+        self.session_pos = Some(next);
+        let text = self.session_history[next].clone();
+        self.set_session_input(text);
+    }
+
+    fn session_next(&mut self) {
+        let Some(position) = self.session_pos else {
+            return;
+        };
+        if position + 1 < self.session_history.len() {
+            self.session_pos = Some(position + 1);
+            let text = self.session_history[position + 1].clone();
+            self.set_session_input(text);
+        } else {
+            self.session_pos = None;
+            let draft = core::mem::take(&mut self.session_draft);
+            self.set_session_input(draft);
+        }
+    }
+
+    pub fn close_session(&mut self) -> bool {
+        if self.session.take().is_some() {
+            console::clear_progress();
+            console::clear_session_text();
+            console::set_input_hold(false);
+            self.session_prompt.clear();
+            self.session_hint.clear();
+            self.session_live = false;
+            self.history_scroll = 0;
+            self.input.clear();
+            self.cursor = 0;
+            self.session_tail.clear();
+            self.session_exec = false;
+            self.chat_esc_at = None;
+            self.force_exit_at = None;
+            self.hold_seen = false;
+            self.push_line(String::from(tr(Msg::SessionStopped)), theme::overlay());
+            self.dirty.full = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn tick_session(&mut self) -> Option<SessionEnd> {
+        let (lines, finished, exec, exit, fault) = {
+            let Some(session) = self.session.as_mut() else {
+                return None;
+            };
+            let step = session.step();
+            (step.lines, step.finished, step.exec, step.exit, step.fault)
+        };
+        let lines = lines;
+        let hold = console::input_hold();
+        if self.hold_seen && !hold {
+            self.history_scroll = 0;
+            self.dirty.full = true;
+        }
+        self.hold_seen = hold;
+        if exec {
+            self.session_exec = true;
+            self.session_tail.clear();
+            self.session_tail_style = Style::Text;
+        }
+        let next_prompt = console::session_prompt().unwrap_or_default();
+        if next_prompt != self.session_prompt {
+            self.session_prompt = next_prompt;
+            self.dirty.input = true;
+        }
+        let next_hint = console::session_hint().unwrap_or_default();
+        if next_hint != self.session_hint {
+            self.session_hint = next_hint;
+            self.dirty.input = true;
+        }
+        if console::take_clear() {
+            self.clear_screen();
+        }
+        for line in lines {
+            let color = theme::style_color(line.style);
+            self.push_line(line.text, color);
+        }
+        for line in console::drain_lines() {
+            let color = theme::style_color(line.style);
+            self.push_line(line.text, color);
+        }
+        let tail = console::tail_line();
+        if console::input_hold() {
+            if !self.input.is_empty() {
+                self.input.clear();
+                self.cursor = 0;
+                self.dirty.input = true;
+            }
+            if !tail.text.trim().is_empty() {
+                console::set_input_hold(false);
+            }
+        }
+        let custom = self.custom_session();
+        if !custom && self.session_live {
+            self.session_live = false;
+            self.dirty.full = true;
+        }
+        if self.editor.is_none() {
+            if tail.text.is_empty() {
+                if !self.session_tail.is_empty() {
+                    self.session_tail.clear();
+                    self.session_tail_style = Style::Text;
+                }
+                if self.session_live {
+                    self.session_live = false;
+                    self.dirty.full = true;
+                }
+            } else {
+                if custom && !self.session_live {
+                    if self.history.len() >= self.capacity {
+                        self.history.remove(0);
+                        self.selection = None;
+                        self.dirty.lines_from = Some(0);
+                    }
+                    self.session_live = true;
+                }
+                if self.session_tail != tail.text || self.session_tail_style != tail.style {
+                    self.session_tail = tail.text;
+                    self.session_tail_style = tail.style;
+                    let from = self.history.len();
+                    self.dirty.lines_from =
+                        Some(self.dirty.lines_from.unwrap_or(from).min(from));
+                }
+            }
+        }
+        let progress_now = uptime_ms();
+        let progress_active = console::progress_active();
+        if progress_active != self.progress_visible
+            || (progress_active && progress_now.saturating_sub(self.progress_tick) >= 100)
+        {
+            self.progress_visible = progress_active;
+            self.progress_tick = progress_now;
+            self.dirty.input = true;
+        }
+        if !finished {
+            return None;
+        }
+
+        self.session = None;
+        self.edit_session = None;
+        console::clear_progress();
+        console::clear_session_text();
+        self.session_prompt.clear();
+        self.session_hint.clear();
+        self.session_live = false;
+        self.history_scroll = 0;
+        self.input.clear();
+        self.cursor = 0;
+        self.dirty.input = true;
+        self.chat_esc_at = None;
+        self.force_exit_at = None;
+        self.hold_seen = false;
+        if !self.session_tail.is_empty() {
+            let tail = core::mem::take(&mut self.session_tail);
+            if self.session_tail_style != Style::Command {
+                let color = theme::style_color(self.session_tail_style);
+                self.push_line(tail, color);
+            }
+            self.session_tail_style = Style::Text;
+        }
+        if let Some(fault) = fault {
+            bootlog::log(&format!(
+                "USER: fault kind={} error={:#x} rip={:#x} addr={:#x}\n",
+                user::fault::name(fault.kind),
+                fault.error,
+                fault.rip,
+                fault.address
+            ));
+            self.push_line(
+                format!(
+                    "{}: {} @ {:#x} addr {:#x} err {:#x}",
+                    tr(Msg::UserFault),
+                    user::fault::name(fault.kind),
+                    fault.rip,
+                    fault.address,
+                    fault.error
+                ),
+                theme::red(),
+            );
+            return Some(SessionEnd::Fault);
+        }
+        let code = exit.unwrap_or(0);
+        if code != 0 {
+            self.push_line(
+                format!("{}: {:#x}", tr(Msg::UserExitPrefix), code),
+                theme::overlay(),
+            );
+        }
+        Some(SessionEnd::Exit(code))
     }
 
     pub fn auto_pager_active(&self) -> bool {
         self.pager.is_some() && self.auto_pager
     }
 
-    fn render_listing(
-        &self,
-        title: String,
-        entries: Vec<FsEntry>,
-    ) -> (Vec<(String, Rgb888)>, Vec<(String, Rgb888)>) {
-        let mut header = Vec::new();
-        for line in wrap_px(&title, self.text_px, &|ch| self.metrics.terminal_char_w(ch)) {
-            header.push((line, theme::MAUVE));
-        }
-        if entries.is_empty() {
-            let empty = String::from(tr(Msg::EmptyDir));
-            return (header, vec![(empty, theme::OVERLAY)]);
-        }
-        let char_px = self
-            .metrics
-            .terminal_char_w('M')
-            .max(self.metrics.terminal_char_w('Ш'))
-            .max(1);
-        let total_chars = (self.text_px / char_px).max(1) as usize;
-        let sizes: Vec<String> = entries
-            .iter()
-            .map(|entry| {
-                if entry.is_dir {
-                    String::new()
-                } else {
-                    format_size(entry.size)
-                }
-            })
-            .collect();
-        let items: Vec<listing::Item<'_>> = entries
-            .iter()
-            .zip(sizes.iter())
-            .map(|(entry, size)| listing::Item {
-                name: &entry.name,
-                is_dir: entry.is_dir,
-                size: size.as_str(),
-            })
-            .collect();
-        let mut rows = Vec::new();
-        for (text, kind) in listing::layout(&items, total_chars) {
-            let color = match kind {
-                listing::RowKind::Dir => theme::TEAL,
-                listing::RowKind::File => theme::TEXT,
-            };
-            rows.push((text, color));
-        }
-        (header, rows)
-    }
-
-    fn emit_listing(
-        &mut self,
-        header: Vec<(String, Rgb888)>,
-        rows: Vec<(String, Rgb888)>,
-        vfs: &VfsManager,
-    ) {
-        let needed = header.len() + rows.len();
-        let available = self.capacity.saturating_sub(self.history.len());
-        if needed <= available {
-            for (text, color) in header.into_iter().chain(rows) {
-                self.push_row(text, color);
-            }
-            return;
-        }
-        self.pager = Some(Pager::listing(header, rows));
-        self.auto_pager = false;
-        self.dirty.full = true;
-        self.fill_pager_page(vfs);
-    }
-
-    fn emit_output(&mut self, rows: Vec<(String, Rgb888)>, vfs: &VfsManager) {
+    fn emit_output(&mut self, rows: Vec<(String, Rgb888)>) {
         let needed: usize = rows
             .iter()
             .map(|(text, _)| {
@@ -850,38 +1479,38 @@ impl KernelTerminal {
         self.pager = Some(Pager::output(rows, self.metrics, self.text_px));
         self.auto_pager = false;
         self.dirty.full = true;
-        self.fill_pager_page(vfs);
+        self.fill_pager_page();
     }
 
-    pub fn advance_pager(&mut self, vfs: &VfsManager) {
-        self.fill_pager_page(vfs);
+    pub fn advance_pager(&mut self) {
+        self.fill_pager_page();
     }
 
-    pub fn start_log_pager(&mut self, lines: Vec<String>, vfs: &VfsManager, auto: bool) {
-        self.push_line(String::from(tr(Msg::LogTitle)), theme::MAUVE);
+    pub fn start_log_pager(&mut self, lines: Vec<String>, auto: bool) {
+        self.push_line(String::from(tr(Msg::LogTitle)), theme::mauve());
         self.selection = None;
         self.pager = Some(Pager::text(lines, self.metrics, self.text_px));
         self.auto_pager = auto;
         self.dirty.full = true;
-        self.fill_pager_page(vfs);
+        self.fill_pager_page();
     }
 
-    fn handle_pager_key(&mut self, key: Key, vfs: &VfsManager) {
+    fn handle_pager_key(&mut self, key: Key) {
         self.auto_pager = false;
         match key {
             Key::Char('q') | Key::Char('Q') | Key::Escape => {
                 self.pager = None;
                 self.dirty.full = true;
-                self.push_line(String::new(), theme::TEXT);
-                self.push_line(String::from(tr(Msg::PagerQuit)), theme::OVERLAY);
+                self.push_line(String::new(), theme::text());
+                self.push_line(String::from(tr(Msg::PagerQuit)), theme::overlay());
             }
             Key::Copy => self.copy_pager(),
-            Key::Save | Key::Layout | Key::Paste => {}
-            _ => self.fill_pager_page(vfs),
+            Key::Save | Key::Layout | Key::Paste | Key::F11 => {}
+            _ => self.fill_pager_page(),
         }
     }
 
-    fn fill_pager_page(&mut self, vfs: &VfsManager) {
+    fn fill_pager_page(&mut self) {
         if self.pager.is_none() {
             return;
         }
@@ -889,7 +1518,7 @@ impl KernelTerminal {
         let clear_first = self
             .pager
             .as_ref()
-            .map(|pager| pager.is_listing() || pager.is_output())
+            .map(|pager| pager.is_output())
             .unwrap_or(false);
         if clear_first {
             self.clear();
@@ -898,28 +1527,18 @@ impl KernelTerminal {
         let page_len = self.capacity.saturating_sub(2);
         let mut page: Vec<(String, Rgb888)> = Vec::new();
         let state = match self.pager.as_mut() {
-            Some(pager) => pager.next_page(vfs, &mut page, page_len),
+            Some(pager) => pager.next_page(&mut page, page_len),
             None => return,
         };
 
-        let listing = self
-            .pager
-            .as_ref()
-            .map(|pager| pager.is_listing())
-            .unwrap_or(false);
         for (text, color) in page {
-            if listing {
-                self.push_row(text, color);
-            } else {
-                self.push_line(text, color);
-            }
+            self.push_line(text, color);
         }
 
         match state {
             PagerState::Running => {}
             PagerState::Eof => {
                 let end = match self.pager.as_ref() {
-                    Some(pager) if pager.is_listing() => tr(Msg::ListingEnd),
                     Some(pager) if pager.is_log() => tr(Msg::LogEnd),
                     Some(pager) if pager.is_output() => tr(Msg::OutputEnd),
                     _ => tr(Msg::PagerEnd),
@@ -927,22 +1546,8 @@ impl KernelTerminal {
                 self.pager = None;
                 self.auto_pager = false;
                 self.dirty.full = true;
-                self.push_line(String::new(), theme::TEXT);
-                self.push_line(String::from(end), theme::OVERLAY);
-            }
-            PagerState::Binary => {
-                let size = self
-                    .pager
-                    .as_ref()
-                    .map(|p| p.size())
-                    .unwrap_or(0);
-                self.pager = None;
-                self.auto_pager = false;
-                self.dirty.full = true;
-                let mut msg = String::from(tr(Msg::BinaryPrefix));
-                msg.push_str(&format_size(size as u64));
-                self.push_line(String::new(), theme::TEXT);
-                self.push_line(msg, theme::LAVENDER);
+                self.push_line(String::new(), theme::text());
+                self.push_line(String::from(end), theme::overlay());
             }
         }
     }
@@ -955,7 +1560,8 @@ impl KernelTerminal {
         screen_h: i32,
         cpu_info: &CpuInfo,
         boot_info: &BootInfo,
-        vfs: &mut VfsManager,
+        vfs: &VfsManager,
+        display: &mut crate::kernel::drivers::display::KernelDisplay,
     ) {
         if self.pager.is_some() {
             if self.hover.take().is_some() {
@@ -991,7 +1597,7 @@ impl KernelTerminal {
         let left = buttons & 0x01 != 0;
         if left && !self.left_down {
             self.left_down = true;
-            if self.layout.home_at(x, y) {
+            if self.mode == ConsoleMode::Recovery && self.layout.home_at(x, y) {
                 self.clear();
                 return;
             }
@@ -1020,7 +1626,7 @@ impl KernelTerminal {
                     match action {
                         ChipAction::Command(command) => {
                             self.close_menu();
-                            self.enter(String::from(command), cpu_info, boot_info, vfs);
+                            self.enter(String::from(command), cpu_info, boot_info, vfs, display);
                         }
                         ChipAction::Drives => self.toggle_menu(index, MenuKind::Drives, vfs),
                         ChipAction::Lang => self.toggle_menu(index, MenuKind::Lang, vfs),
@@ -1126,13 +1732,16 @@ impl KernelTerminal {
     }
 
     fn inside_text(&self, y: i32, screen_h: i32) -> bool {
-        if self.history.is_empty() {
+        let rows = self.history_rows();
+        let start = self.history_start();
+        let end = (start + self.capacity).min(rows);
+        if start >= end {
             return false;
         }
         let line_height = self.metrics.line_height();
         let (ascent, _) = self.glyph_ascent_descent();
         let top = self.term_start_y(screen_h) - ascent - 1;
-        y >= top && y < top + self.history.len() as i32 * line_height
+        y >= top && y < top + (end - start) as i32 * line_height
     }
 
     fn inside_input(&self, y: i32, screen_h: i32) -> bool {
@@ -1152,10 +1761,17 @@ impl KernelTerminal {
         if self.history.is_empty() {
             return (0, 0);
         }
+        let rows = self.history_rows();
+        let start = self.history_start();
+        let end = (start + self.capacity).min(rows);
+        if start >= end {
+            return (0, 0);
+        }
         let line_height = self.metrics.line_height();
         let (ascent, _) = self.glyph_ascent_descent();
         let top = self.term_start_y(screen_h) - ascent - 1;
-        let row = ((y - top).max(0) / line_height).min(self.history.len() as i32 - 1) as usize;
+        let offset = ((y - top).max(0) / line_height) as usize;
+        let row = (start + offset.min(end - start - 1)).min(self.history.len() - 1);
         let line = &self.history[row].text;
         let target = (x - self.left_x()).max(0);
         let mut width = 0;
@@ -1259,7 +1875,7 @@ impl KernelTerminal {
         let text = self
             .pager
             .as_ref()
-            .and_then(|pager| pager.all_text())
+            .map(|pager| pager.all_text())
             .unwrap_or_else(|| self.history_text());
         if !text.is_empty() {
             self.clipboard = text;
@@ -1273,7 +1889,7 @@ impl KernelTerminal {
         let multiline = self.clipboard.contains('\n');
         let overflow = self.input.len() + self.clipboard.len() > INPUT_LIMIT;
         if multiline || overflow {
-            self.push_line(String::from(tr(Msg::PasteUseEditor)), theme::LAVENDER);
+            self.push_line(String::from(tr(Msg::PasteUseEditor)), theme::lavender());
             return;
         }
         let mut changed = false;
@@ -1308,7 +1924,7 @@ impl KernelTerminal {
                     band_y as usize,
                     (x1 - x0) as usize,
                     band_h as usize,
-                    theme::SELECTION,
+                    theme::selection(),
                 );
             }
         }
@@ -1340,8 +1956,27 @@ impl KernelTerminal {
         self.glyph_band(self.input_baseline(screen_h))
     }
 
+    fn prompt_text(&self) -> &str {
+        if self.session.is_some() {
+            self.session_prompt.as_str()
+        } else {
+            PROMPT
+        }
+    }
+
+    fn custom_session(&self) -> bool {
+        self.session.is_some() && !self.session_prompt.is_empty()
+    }
+
     fn input_view(&self, screen_w: i32) -> (i32, usize, usize) {
-        let input_x = self.left_x() + self.metrics.terminal_text_width(PROMPT);
+        let tail_width = if self.custom_session() {
+            0
+        } else {
+            self.metrics.terminal_text_width(&self.session_tail)
+        };
+        let input_x = self.left_x()
+            + self.metrics.terminal_text_width(self.prompt_text())
+            + tail_width;
         let caret_w = self.metrics.terminal_char_w('_');
         let available = (screen_w - input_x - self.metrics.scale(40) - caret_w).max(1);
         let (start, end) = line_edit::visible_window(&self.input, self.cursor, available, |ch| {
@@ -1351,7 +1986,13 @@ impl KernelTerminal {
     }
 
     fn caret_rect(&self, screen_h: i32, screen_w: i32) -> Option<(i32, i32, i32, i32)> {
-        if self.pager.is_some() || self.editor.is_some() {
+        if self.pager.is_some() || self.editor.is_some() || self.idle_hint().is_some() {
+            return None;
+        }
+        if self.session.is_some()
+            && !self.prompt_text().is_empty()
+            && !self.session_tail.is_empty()
+        {
             return None;
         }
         let (band_y, band_h) = self.input_band(screen_h);
@@ -1360,16 +2001,29 @@ impl KernelTerminal {
         Some((x, band_y, self.metrics.terminal_char_w('_'), band_h))
     }
 
+    fn idle_hint(&self) -> Option<&str> {
+        if self.pager.is_some() || self.editor.is_some() || !self.input.is_empty() {
+            return None;
+        }
+        if self.session.is_some() {
+            return (!self.session_hint.is_empty()).then_some(self.session_hint.as_str());
+        }
+        (self.mode == ConsoleMode::Recovery).then_some(tr(Msg::RecoveryHint))
+    }
+
     fn history_band(&self, from: usize, screen_h: i32) -> (i32, i32) {
-        let from = from.min(self.history.len());
-        if from >= self.history.len() {
+        let rows = self.history_rows();
+        let start = self.history_start();
+        let end = (start + self.capacity).min(rows);
+        let from = from.max(start).min(end);
+        if from >= end {
             return (0, 0);
         }
         let line_height = self.metrics.line_height();
         let term_start = self.term_start_y(screen_h);
-        let (band_y, _) = self.glyph_band(term_start + (from as i32 * line_height));
-        let (last_y, last_h) = self
-            .glyph_band(term_start + ((self.history.len() - 1) as i32 * line_height));
+        let (band_y, _) = self.glyph_band(term_start + ((from - start) as i32 * line_height));
+        let (last_y, last_h) =
+            self.glyph_band(term_start + ((end - 1 - start) as i32 * line_height));
         (band_y, (last_y + last_h - band_y).max(0))
     }
 
@@ -1429,30 +2083,59 @@ impl KernelTerminal {
         screen_h: i32,
         cursor_visible: bool,
     ) {
+        if self.session.is_some() {
+            if let Some((done, total, kind, started)) = console::progress() {
+                self.draw_progress(display, done, total, kind, started);
+                return;
+            }
+        }
         let prompt_y = self.input_baseline(screen_h);
         let left_x = self.left_x();
+        let prompt = self.prompt_text();
+        let custom = self.custom_session();
 
-        let prompt_style = self.text_style(theme::TEAL);
-        let _ = Text::new(PROMPT, Point::new(left_x, prompt_y), prompt_style).draw(display);
+        if self.chat_session() && console::session_busy() {
+            let hint_style = self.text_style(theme::subtext());
+            let _ = Text::new(tr(Msg::ChatStopHint), Point::new(left_x, prompt_y), hint_style)
+                .draw(display);
+            return;
+        }
+
+        let prompt_style = self.text_style(theme::teal());
+        let _ = Text::new(prompt, Point::new(left_x, prompt_y), prompt_style).draw(display);
+
+        let screen_w = display.size().width as i32;
+        let (input_x, start, end) = self.input_view(screen_w);
+        let tail_x = left_x + self.metrics.terminal_text_width(prompt);
+        if self.session.is_some() && !custom && !self.session_tail.is_empty() {
+            let tail_style = self.text_style(theme::style_color(self.session_tail_style));
+            let _ = Text::new(&self.session_tail, Point::new(tail_x, prompt_y), tail_style)
+                .draw(display);
+        }
 
         if self.pager.is_some() {
-            let hint_x = left_x + self.metrics.terminal_text_width(PROMPT);
-            let hint_style = self.text_style(theme::SUBTEXT);
+            let hint_x = input_x;
+            let hint_style = self.text_style(theme::subtext());
             let _ = Text::new(tr(Msg::PagerHint), Point::new(hint_x, prompt_y), hint_style)
                 .draw(display);
             return;
         }
 
-        let screen_w = display.size().width as i32;
-        let (input_x, start, end) = self.input_view(screen_w);
+        if let Some(hint) = self.idle_hint() {
+            let hint_x = left_x + self.metrics.terminal_text_width(prompt);
+            let hint_style = self.text_style(theme::subtext());
+            let _ = Text::new(hint, Point::new(hint_x, prompt_y), hint_style).draw(display);
+            return;
+        }
+
         let visible = &self.input[start..end];
-        let input_style = self.text_style(theme::WHITE);
+        let input_style = self.text_style(theme::white());
         let _ = Text::new(visible, Point::new(input_x, prompt_y), input_style).draw(display);
 
         if cursor_visible {
             let cursor_x =
                 input_x + self.metrics.terminal_text_width(&self.input[start..self.cursor]);
-            let cursor_style = self.text_style(theme::TEAL);
+            let cursor_style = self.text_style(theme::teal());
             let _ = Text::new("_", Point::new(cursor_x, prompt_y), cursor_style).draw(display);
         }
     }
@@ -1461,6 +2144,7 @@ impl KernelTerminal {
         &self,
         display: &mut crate::kernel::drivers::display::KernelDisplay,
         screen_h: i32,
+        cursor_visible: bool,
     ) {
         let Some(editor) = self.editor.as_ref() else {
             return;
@@ -1469,7 +2153,7 @@ impl KernelTerminal {
         let line_height = self.metrics.line_height();
         let text_x = self.editor_text_x();
         let available = (self.screen_w - text_x - self.metrics.scale(40)).max(1);
-        let digits = count_digits(editor.line_count());
+        let digits = count_digits(editor.line_count()).max(2);
         let scroll = editor.scroll();
         for offset in 0..rows {
             let index = scroll + offset;
@@ -1477,7 +2161,16 @@ impl KernelTerminal {
                 break;
             }
             let baseline = body_top(self.metrics) + offset as i32 * line_height;
-            self.paint_editor_line(display, editor, index, baseline, text_x, available, digits);
+            self.paint_editor_line(
+                display,
+                editor,
+                index,
+                baseline,
+                text_x,
+                available,
+                digits,
+                cursor_visible,
+            );
         }
         self.paint_editor_status(display, screen_h);
     }
@@ -1491,23 +2184,24 @@ impl KernelTerminal {
         text_x: i32,
         available: i32,
         digits: usize,
+        cursor_visible: bool,
     ) {
         let line = editor.line(index);
         let active = index == editor.row();
         let cursor = if active { editor.col() } else { 0 };
         let (start, end) =
             line_edit::visible_window(line, cursor, available, |ch| self.metrics.terminal_char_w(ch));
-        let number = format!("{:>width$}", index + 1, width = digits);
-        let number_color = if active { theme::TEAL } else { theme::OVERLAY };
+        let number = format!("{:0width$}", index + 1, width = digits);
+        let number_color = if active { theme::teal() } else { theme::overlay() };
         let style = self.text_style(number_color);
         let _ = Text::new(&number, Point::new(self.left_x(), baseline), style).draw(display);
-        let style = self.text_style(theme::TEXT);
+        let style = self.text_style(theme::text());
         let _ = Text::new(&line[start..end], Point::new(text_x, baseline), style).draw(display);
-        if active {
+        if active && cursor_visible {
             let x = text_x + self.metrics.terminal_text_width(&line[start..cursor]);
             let (band_y, band_h) = self.glyph_band(baseline);
             if band_h > 0 {
-                display.fill_rect_i32(x, band_y, 2, band_h, theme::TEAL);
+                display.fill_rect_i32(x, band_y, 2, band_h, theme::teal());
             }
         }
     }
@@ -1541,7 +2235,7 @@ impl KernelTerminal {
             }
             None => {
                 text.push_str(tr(Msg::EditorHint));
-                theme::SUBTEXT
+                theme::subtext()
             }
         };
         let max_px = (self.screen_w - self.left_x() - self.metrics.scale(40)).max(1);
@@ -1572,7 +2266,7 @@ impl KernelTerminal {
         display: &mut crate::kernel::drivers::display::KernelDisplay,
         screen_h: i32,
         region: Rect,
-        bg: Rgb888,
+        cursor_visible: bool,
     ) {
         if region.w <= 0 || region.h <= 0 {
             return;
@@ -1580,12 +2274,12 @@ impl KernelTerminal {
         let Some(editor) = self.editor.as_ref() else {
             return;
         };
-        display.fill_rect_i32(region.x, region.y, region.w, region.h, bg);
+        display.fill_background_rect_i32(region.x, region.y, region.w, region.h);
         let rows = self.editor_rows();
         let line_height = self.metrics.line_height();
         let text_x = self.editor_text_x();
         let available = (self.screen_w - text_x - self.metrics.scale(40)).max(1);
-        let digits = count_digits(editor.line_count());
+        let digits = count_digits(editor.line_count()).max(2);
         let scroll = editor.scroll();
         for offset in 0..rows {
             let index = scroll + offset;
@@ -1596,7 +2290,16 @@ impl KernelTerminal {
             let (band_y, _) = self.glyph_band(baseline);
             let row_rect = Rect::new(0, band_y, self.screen_w, line_height);
             if row_rect.intersects(&region) {
-                self.paint_editor_line(display, editor, index, baseline, text_x, available, digits);
+                self.paint_editor_line(
+                    display,
+                    editor,
+                    index,
+                    baseline,
+                    text_x,
+                    available,
+                    digits,
+                    cursor_visible,
+                );
             }
         }
         if self.editor_status_rect().intersects(&region) {
@@ -1627,9 +2330,11 @@ impl KernelTerminal {
         display: &mut crate::kernel::drivers::display::KernelDisplay,
         screen_h: i32,
         from: usize,
-        bg: Rgb888,
     ) {
-        let from = from.min(self.history.len());
+        let rows = self.history_rows();
+        let start = self.history_start();
+        let end = (start + self.capacity).min(rows);
+        let from = from.max(start).min(end);
         let (band_y, band_h) = self.history_band(from, screen_h);
         if band_h == 0 {
             return;
@@ -1637,11 +2342,22 @@ impl KernelTerminal {
         let line_height = self.metrics.line_height();
         let term_start = self.term_start_y(screen_h);
         let width = display.size().width as usize;
-        display.fill_rect(0, band_y as usize, width, band_h as usize, bg);
+        display.fill_background_rect(0, band_y as usize, width, band_h as usize);
 
-        for (i, line) in self.history.iter().enumerate().skip(from) {
-            let line_y = term_start + (i as i32 * line_height);
-            self.draw_history_line(display, i, line, line_y);
+        for i in from..self.history.len().min(end) {
+            let line_y = term_start + ((i - start) as i32 * line_height);
+            self.draw_history_line(display, i, &self.history[i], line_y);
+        }
+        if self.session_live && !self.session_tail.is_empty() && self.history_scroll == 0 {
+            let index = self.history.len();
+            if index >= start && index < end {
+                let line_y = term_start + ((index - start) as i32 * line_height);
+                let line = TerminalLine {
+                    text: self.session_tail.clone(),
+                    color: theme::style_color(self.session_tail_style),
+                };
+                self.draw_history_line(display, index, &line, line_y);
+            }
         }
 
         display.flush_rect(0, band_y as usize, width, band_h as usize);
@@ -1652,15 +2368,137 @@ impl KernelTerminal {
         display: &mut crate::kernel::drivers::display::KernelDisplay,
         screen_h: i32,
         cursor_visible: bool,
-        bg: Rgb888,
     ) {
         let (band_y, band_h) = self.input_band(screen_h);
         if band_h == 0 {
             return;
         }
         let width = display.size().width as usize;
-        display.fill_rect(0, band_y as usize, width, band_h as usize, bg);
+        display.fill_background_rect(0, band_y as usize, width, band_h as usize);
         self.draw_input_row(display, screen_h, cursor_visible);
+        display.flush_rect(0, band_y as usize, width, band_h as usize);
+    }
+
+    fn draw_progress(
+        &self,
+        display: &mut crate::kernel::drivers::display::KernelDisplay,
+        done: u64,
+        total: u64,
+        kind: u64,
+        started: u64,
+    ) {
+        let label = if kind == mindos_common::progress::THINK {
+            Msg::ChatThinking
+        } else if kind == mindos_common::progress::LOAD {
+            Msg::ProgressLoad
+        } else if kind == mindos_common::progress::COPY {
+            Msg::ProgressCopy
+        } else if kind == mindos_common::progress::PREPARE {
+            Msg::ProgressPrepare
+        } else {
+            Msg::GgufScanProgress
+        };
+        let style = self.text_style(theme::teal());
+        let x = self.left_x();
+        let baseline = self.input_baseline(self.screen_h);
+        if kind == mindos_common::progress::THINK || total == 0 {
+            let elapsed = uptime_ms().saturating_sub(started);
+            let dots = ((elapsed / 300) % 3 + 1) as usize;
+            let mut text = String::from(tr(label));
+            for _ in 0..dots {
+                text.push('.');
+            }
+            let _ = Text::new(&text, Point::new(x, baseline), style.clone()).draw(display);
+            if started > 0 {
+                let time_x = x
+                    + self.metrics.terminal_text_width(tr(label))
+                    + self.metrics.terminal_text_width("...  ");
+                let units = UptimeUnits {
+                    days: tr(Msg::UptimeDays),
+                    hours: tr(Msg::UptimeHours),
+                    minutes: tr(Msg::UptimeMinutes),
+                    seconds: tr(Msg::UptimeSeconds),
+                };
+                let mut buffer = [0u8; 32];
+                let seconds = elapsed / 1000;
+                let time = format_uptime_into(seconds, &units, &mut buffer);
+                let _ = Text::new(time, Point::new(time_x, baseline), style.clone()).draw(display);
+                if console::session_busy() {
+                    let hint_x = time_x
+                        + self.metrics.terminal_text_width(time)
+                        + self.metrics.terminal_text_width("  ");
+                    let hint_style = self.text_style(theme::subtext());
+                    let hint = if kind == mindos_common::progress::COPY
+                        || kind == mindos_common::progress::PREPARE
+                    {
+                        Msg::CopyWaitHint
+                    } else {
+                        Msg::ChatStopHint
+                    };
+                    let _ = Text::new(tr(hint), Point::new(hint_x, baseline), hint_style)
+                        .draw(display);
+                }
+            }
+            return;
+        }
+        let percent = if total > 0 {
+            (done.saturating_mul(100) / total).min(100)
+        } else {
+            0
+        };
+        let mut text = format!("{} {}: {}%", tr(label), format_size(total), percent);
+        if started > 0 {
+            let units = UptimeUnits {
+                days: tr(Msg::UptimeDays),
+                hours: tr(Msg::UptimeHours),
+                minutes: tr(Msg::UptimeMinutes),
+                seconds: tr(Msg::UptimeSeconds),
+            };
+            let mut buffer = [0u8; 32];
+            let elapsed = uptime_ms().saturating_sub(started) / 1000;
+            text.push(' ');
+            text.push_str(tr(Msg::ProgressIn));
+            text.push(' ');
+            text.push_str(format_uptime_into(elapsed, &units, &mut buffer));
+        }
+        let _ = Text::new(&text, Point::new(x, baseline), style).draw(display);
+        if self.custom_session() {
+            let hint_x = x
+                + self.metrics.terminal_text_width(&text)
+                + self.metrics.terminal_text_width("  ");
+            let hint_style = self.text_style(theme::subtext());
+            let hint = if kind == mindos_common::progress::COPY
+                || kind == mindos_common::progress::PREPARE
+            {
+                Msg::CopyWaitHint
+            } else {
+                Msg::ChatCancelLoad
+            };
+            let _ = Text::new(tr(hint), Point::new(hint_x, baseline), hint_style)
+                .draw(display);
+        }
+    }
+
+    fn paint_scan_progress(
+        &self,
+        display: &mut crate::kernel::drivers::display::KernelDisplay,
+        done: u64,
+        total: u64,
+        started: u64,
+    ) {
+        let (band_y, band_h) = self.input_band(self.screen_h);
+        if band_h == 0 {
+            return;
+        }
+        let width = display.size().width as usize;
+        display.fill_background_rect(0, band_y as usize, width, band_h as usize);
+        self.draw_progress(
+            display,
+            done,
+            total,
+            mindos_common::progress::SCAN,
+            started,
+        );
         display.flush_rect(0, band_y as usize, width, band_h as usize);
     }
 
@@ -1668,25 +2506,59 @@ impl KernelTerminal {
         &self,
         display: &mut crate::kernel::drivers::display::KernelDisplay,
         screen_w: i32,
-        bg: Rgb888,
     ) {
+        let ram = self.ram_text();
         dashboard::paint_header(
             display,
             self.metrics,
             screen_w,
-            bg,
             self.hover,
             &self.layout,
+            self.mode == ConsoleMode::Recovery && self.session.is_none(),
+            ram.as_deref(),
         );
+    }
+
+    fn ram_text(&self) -> Option<String> {
+        if !console::ram_visible() {
+            return None;
+        }
+        let (used, total) = sysinfo::ram_usage();
+        Some(format!(
+            "{}: {} / {}",
+            tr(Msg::RamLabel),
+            compact_size(used),
+            compact_size(total)
+        ))
+    }
+
+    pub fn poll_ram(&mut self) {
+        let visible = console::ram_visible();
+        if visible != self.ram_visible {
+            self.ram_visible = visible;
+            self.dirty.header = true;
+        }
+        if !visible {
+            return;
+        }
+        let events = sysinfo::memory_events();
+        if events == self.ram_events {
+            return;
+        }
+        self.ram_events = events;
+        let text = self.ram_text();
+        if text != self.ram_text_cache {
+            self.ram_text_cache = text;
+            self.dirty.header = true;
+        }
     }
 
     pub fn redraw_header(
         &self,
         display: &mut crate::kernel::drivers::display::KernelDisplay,
         screen_w: i32,
-        bg: Rgb888,
     ) {
-        self.paint_header(display, screen_w, bg);
+        self.paint_header(display, screen_w);
         let height = dashboard::header_height(self.metrics).max(0);
         display.flush_rect(0, 0, screen_w.max(0) as usize, height as usize);
     }
@@ -1695,7 +2567,6 @@ impl KernelTerminal {
         &self,
         display: &mut crate::kernel::drivers::display::KernelDisplay,
         region: Rect,
-        bg: Rgb888,
     ) {
         if !self.dashboard_visible() {
             return;
@@ -1707,7 +2578,6 @@ impl KernelTerminal {
             self.menu.as_ref(),
             self.hover,
             region,
-            bg,
         );
     }
 
@@ -1738,7 +2608,6 @@ impl KernelTerminal {
         display: &mut crate::kernel::drivers::display::KernelDisplay,
         screen_h: i32,
         cursor_visible: bool,
-        bg: Rgb888,
     ) {
         let screen_w = display.size().width as i32;
         let Some((x, band_y, caret_w, band_h)) = self.caret_rect(screen_h, screen_w) else {
@@ -1749,14 +2618,14 @@ impl KernelTerminal {
         }
         let origin_x = x.max(0) as usize;
         let origin_y = band_y.max(0) as usize;
-        display.fill_rect(origin_x, origin_y, caret_w as usize, band_h as usize, bg);
+        display.fill_background_rect(origin_x, origin_y, caret_w as usize, band_h as usize);
         let prompt_y = self.input_baseline(screen_h);
         if cursor_visible {
-            let style = self.text_style(theme::TEAL);
+            let style = self.text_style(theme::teal());
             let _ = Text::new("_", Point::new(x, prompt_y), style).draw(display);
         } else if let Some(ch) = self.input[self.cursor..].chars().next() {
             let mut buffer = [0u8; 4];
-            let style = self.text_style(theme::WHITE);
+            let style = self.text_style(theme::white());
             let _ = Text::new(ch.encode_utf8(&mut buffer), Point::new(x, prompt_y), style)
                 .draw(display);
         }
@@ -1776,11 +2645,11 @@ impl KernelTerminal {
         let line_height = self.metrics.line_height();
 
         if self.editor.is_some() {
-            self.paint_editor(display, screen_h);
+            self.paint_editor(display, screen_h, cursor_visible);
             return;
         }
 
-        if self.history.is_empty() && self.pager.is_none() {
+        if self.dashboard_visible() {
             dashboard::paint(
                 display,
                 self.metrics,
@@ -1794,9 +2663,25 @@ impl KernelTerminal {
                 self.hover,
             );
         } else {
-            for (i, line) in self.history.iter().enumerate() {
-                let line_y = self.term_start_y(screen_h) + (i as i32 * line_height);
-                self.draw_history_line(display, i, line, line_y);
+            let rows = self.history_rows();
+            let start = self.history_start();
+            let end = (start + self.capacity).min(rows);
+            for i in start..self.history.len().min(end) {
+                let line_y =
+                    self.term_start_y(screen_h) + ((i - start) as i32 * line_height);
+                self.draw_history_line(display, i, &self.history[i], line_y);
+            }
+            if self.session_live && !self.session_tail.is_empty() && self.history_scroll == 0 {
+                let index = self.history.len();
+                if index >= start && index < end {
+                    let line_y =
+                        self.term_start_y(screen_h) + ((index - start) as i32 * line_height);
+                    let line = TerminalLine {
+                        text: self.session_tail.clone(),
+                        color: theme::style_color(self.session_tail_style),
+                    };
+                    self.draw_history_line(display, index, &line, line_y);
+                }
             }
         }
 

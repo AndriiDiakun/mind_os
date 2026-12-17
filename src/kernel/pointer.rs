@@ -58,6 +58,7 @@ pub struct Pointer {
     log_reports: u32,
     log_saturated: u32,
     log_started: u64,
+    wheel: i32,
 }
 
 impl Pointer {
@@ -78,6 +79,7 @@ impl Pointer {
             log_reports: 0,
             log_saturated: 0,
             log_started: uptime_ms(),
+            wheel: 0,
         }
     }
 
@@ -85,6 +87,7 @@ impl Pointer {
         self.log_dx = self.log_dx.saturating_add(dx);
         self.log_dy = self.log_dy.saturating_add(dy);
         self.log_wheel = self.log_wheel.saturating_add(wheel);
+        self.wheel = self.wheel.saturating_add(wheel);
         let step_x = self.rescale(dx, true);
         let step_y = self.rescale(dy, false);
         self.x = (self.x + step_x).clamp(0, (self.width - 1).max(0));
@@ -113,6 +116,10 @@ impl Pointer {
 
     pub fn set_buttons(&mut self, buttons: u8) {
         self.buttons = buttons;
+    }
+
+    pub fn take_wheel(&mut self) -> i32 {
+        core::mem::take(&mut self.wheel)
     }
 
     pub fn x(&self) -> i32 {
@@ -165,11 +172,10 @@ impl Cursor {
         }
     }
 
-    pub fn erase(&mut self, display: &mut KernelDisplay) {
-        if let Some((x, y, w, h)) = self.rect.take() {
-            display.restore_rect(x, y, w, h, &self.pixels);
-            display.flush_rect(x, y, w, h);
-        }
+    pub fn restore(&mut self, display: &mut KernelDisplay) -> Option<(usize, usize, usize, usize)> {
+        let (x, y, w, h) = self.rect.take()?;
+        display.restore_rect(x, y, w, h, &self.pixels);
+        Some((x, y, w, h))
     }
 
     pub fn intersects(&self, x: i32, y: i32, w: i32, h: i32) -> bool {

@@ -28,7 +28,7 @@ def main() -> int:
     qemu = config.find_qemu()
     ovfm = config.find_ovmf()
     if qemu is None or ovfm is None:
-        log_error("QEMU або OVMF не знайдено")
+        log_error("QEMU or OVMF was not found")
         return 1
 
     out_dir = config.root_dir / "target" / "timer_check"
@@ -39,14 +39,15 @@ def main() -> int:
     from scripts.runner import prepare_boot_disk
 
     if not prepare_boot_disk(config):
-        log_error("Не вдалося створити FAT32-диск")
+        log_error("Failed to create FAT32 disk")
         return 1
 
     port = free_port()
-    log_step(f"Запуск QEMU (HMP порт {port})")
+    log_step(f"Starting QEMU (HMP port {port})")
     proc = subprocess.Popen(
         [
             str(qemu),
+            "-cpu", "max",
             "-bios", str(ovfm),
             "-drive", f"format=raw,file={config.fat_disk_image.as_posix()}",
             "-device", "ich9-ahci,id=ahci0",
@@ -90,7 +91,7 @@ def main() -> int:
 
     samples = parse_trace(serial_path)
     if len(samples) < 2:
-        log_error(f"TRACE-точок не знайдено: {len(samples)}")
+        log_error(f"No TRACE samples found: {len(samples)}")
         return 1
 
     (ticks0, rtc0), (ticks1, rtc1) = samples[0], samples[-1]
@@ -98,13 +99,13 @@ def main() -> int:
     delta_rtc = (rtc1 - rtc0) % 86400
     expected = delta_rtc * TICK_HZ
     deviation = abs(delta_ticks - expected) / expected
-    log_success(f"Настінний інтервал: {elapsed:.1f} с")
-    log_success(f"Δticks={delta_ticks} Δrtc={delta_rtc} с, очікувано ~{expected} (±{TOLERANCE:.0%})")
+    log_success(f"Wall-clock interval: {elapsed:.1f} s")
+    log_success(f"Δticks={delta_ticks} Δrtc={delta_rtc} s, expected ~{expected} (±{TOLERANCE:.0%})")
     if deviation > TOLERANCE:
-        log_error(f"Частота тіків відхиляється на {deviation:.2%}")
+        log_error(f"Tick rate deviation is {deviation:.2%}")
         return 1
-    log_success(f"Таймер: {delta_ticks / delta_rtc:.2f} тіків/RTC-с ✅")
-    log_success(f"Скриншоти у {out_dir}")
+    log_success(f"Timer: {delta_ticks / delta_rtc:.2f} ticks/RTC-s ✅")
+    log_success(f"Screenshots in {out_dir}")
     return 0
 
 

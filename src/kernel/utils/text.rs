@@ -39,12 +39,14 @@ pub fn wrap_px(line: &str, max_px: i32, char_w: &dyn Fn(char) -> i32) -> Vec<Str
     let mut out = Vec::new();
     let mut current = String::new();
     let mut width = 0i32;
+    let mut first_line = true;
     for ch in line.chars() {
-        if ch == ' ' && current.is_empty() {
+        if ch == ' ' && current.is_empty() && !first_line {
             continue;
         }
         let advance = char_w(ch).max(0);
         if width + advance > max_px && !current.is_empty() {
+            first_line = false;
             if ch == ' ' {
                 out.push(core::mem::take(&mut current));
                 width = 0;

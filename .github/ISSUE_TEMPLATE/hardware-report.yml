@@ -81,7 +81,7 @@ body:
     id: build
     attributes:
       label: Build
-      description: The hash shown on the boot screen or by info.
-      placeholder: 491551a
+      description: The build stamp shown on the boot screen or by info.
+      placeholder: build stamp shown on the boot screen
     validations:
       required: true

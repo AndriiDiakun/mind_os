@@ -1638,6 +1638,10 @@ pub fn init(controller: &UsbController, budget: Budget, progress: &mut dyn FnMut
         mem.page(0),
         mem.page(PAGE_COUNT - 1) + PAGE_BYTES - 1
     ));
+    if mem.page(PAGE_COUNT - 1) + PAGE_BYTES > 0x1_0000_0000 {
+        bootlog::log("USB: EHCI DMA memory is above 4 GiB, controller disabled\n");
+        return None;
+    }
     let mut host = EhciHost {
         regs,
         location: (controller.bus, controller.device, controller.function),

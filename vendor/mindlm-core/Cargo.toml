@@ -1,0 +1,15 @@
+[package]
+name = "mindlm-core"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "no_std GGUF parsing and inference kernels for mind_os"
+
+[dependencies]
+libm = "0.2"
+
+[features]
+default = ["simd"]
+simd = []
+
+[workspace]

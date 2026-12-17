@@ -387,6 +387,22 @@ fn read_secure_boot(st: &SystemTable<Boot>) -> Option<bool> {
     read_bool_variable(st, cstr16!("SecureBoot"))
 }
 
+fn take_recovery_request(st: &SystemTable<Boot>) -> bool {
+    let name = cstr16!("MindOsRecovery");
+    let requested = st
+        .runtime_services()
+        .get_variable(name, &VariableVendor::GLOBAL_VARIABLE, &mut [0u8; 8])
+        .ok()
+        .and_then(|(value, _)| value.first().map(|byte| *byte != 0))
+        .unwrap_or(false);
+    if requested {
+        let _ = st
+            .runtime_services()
+            .delete_variable(name, &VariableVendor::GLOBAL_VARIABLE);
+    }
+    requested
+}
+
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
     kernel::panic_report(info)
@@ -551,7 +567,10 @@ fn main(image_handle: Handle, st: SystemTable<Boot>) -> Status {
             raw_log_add(num(page_count as u32, &mut fb_buf));
             raw_log_add(" page(s) for ");
             raw_log_add(num(frame_bytes as u32, &mut fb_buf));
-            raw_log_add(" bytes\n");
+            raw_log_add(" bytes at ");
+            let mut hex_buf = [0u8; 18];
+            raw_log_add(hex_u64(addr as u64, &mut hex_buf));
+            raw_log_add("\n");
             Some(addr as *mut u8)
         }
         Err(_) => {
@@ -562,11 +581,13 @@ fn main(image_handle: Handle, st: SystemTable<Boot>) -> Status {
 
     let secure_boot = read_secure_boot(&st);
     let setup_mode = read_bool_variable(&st, cstr16!("SetupMode"));
+    let recovery = take_recovery_request(&st);
     raw_log_add("SECUREBOOT: ");
     raw_log_add(kernel::bool_state_label(secure_boot));
     raw_log_add("\nSETUP_MODE: ");
     raw_log_add(kernel::bool_state_label(setup_mode));
-    raw_log_add("\n");
+    raw_log_add("\nRECOVERY: ");
+    raw_log_add(if recovery { "requested\n" } else { "off\n" });
 
     raw_log_add("UEFI: log flush then ExitBootServices\n");
 
@@ -590,33 +611,44 @@ fn main(image_handle: Handle, st: SystemTable<Boot>) -> Status {
         None => raw_log_add("BOOT: boot volume identity unavailable\n"),
     }
 
+    let (image_base, image_size) =
+        match st.boot_services().open_protocol_exclusive::<LoadedImage>(image_handle) {
+            Ok(image) => {
+                let (base, size) = image.info();
+                (base as u64, size)
+            }
+            Err(_) => (0, 0),
+        };
+
+    raw_log_add("IMAGE: base ");
+    let mut image_base_buf = [0u8; 18];
+    raw_log_add(hex_u64(image_base, &mut image_base_buf));
+    raw_log_add(", size ");
+    let mut image_size_buf = [0u8; 18];
+    raw_log_add(hex_u64(image_size, &mut image_size_buf));
+    raw_log_add("\n");
+
     raw_log_add("SFS: writing ");
     raw_log_add(LOG_PATH);
     raw_log_add("\n");
     write_mindos_log(&st, image_handle);
 
     let (runtime_st, memory_map) = st.exit_boot_services();
+    x86_64::instructions::interrupts::disable();
     kernel::install::store_runtime(runtime_st);
 
     let mut total_memory_bytes = 0u64;
     let mut usable_memory_bytes = 0u64;
+    let mut phys_top = 0u64;
     let mut memory_regions_count = 0usize;
-    let mut regions = [kernel::PhysicalMemoryRegion { start: 0, pages: 0 }; 32];
-    let mut region_count = 0usize;
 
     for desc in memory_map.entries() {
-        let size = desc.page_count * 4096;
+        let size = desc.page_count.saturating_mul(4096);
         total_memory_bytes += size;
         memory_regions_count += 1;
+        phys_top = phys_top.max(desc.phys_start.saturating_add(size));
         if desc.ty == MemoryType::CONVENTIONAL {
             usable_memory_bytes += size;
-            if region_count < regions.len() {
-                regions[region_count] = kernel::PhysicalMemoryRegion {
-                    start: desc.phys_start,
-                    pages: desc.page_count,
-                };
-                region_count += 1;
-            }
         }
     }
 
@@ -625,15 +657,18 @@ fn main(image_handle: Handle, st: SystemTable<Boot>) -> Status {
         backbuffer: backbuffer_ptr,
         total_memory_bytes,
         usable_memory_bytes,
+        phys_top,
         memory_regions_count,
-        regions,
-        region_count,
+        memory_map,
         acpi_rsdp,
         boot_volume,
         secure_boot,
         setup_mode,
+        recovery,
         runtime: kernel::install::runtime(),
         image_path,
+        image_base,
+        image_size,
     };
 
     kernel::kernel_main(boot_info);

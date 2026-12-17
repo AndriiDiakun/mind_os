@@ -28,6 +28,7 @@ pub const IDENTIFY_DATA_BYTES: usize = 4096;
 pub const OP_CREATE_IO_SQ: u8 = 0x01;
 pub const OP_CREATE_IO_CQ: u8 = 0x05;
 pub const OP_IDENTIFY: u8 = 0x06;
+pub const OP_FLUSH: u8 = 0x00;
 pub const OP_IO_READ: u8 = 0x02;
 pub const OP_IO_WRITE: u8 = 0x01;
 
@@ -124,6 +125,10 @@ impl SubmissionEntry {
         self.0[10] = lba as u32;
         self.0[11] = (lba >> 32) as u32;
         self.0[12] = (blocks - 1) as u32;
+    }
+
+    pub fn flush(&mut self, cid: u16, nsid: u32) {
+        self.base(OP_FLUSH, cid, nsid, 0);
     }
 }
 

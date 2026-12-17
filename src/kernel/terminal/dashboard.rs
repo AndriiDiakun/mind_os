@@ -14,7 +14,7 @@ use u8g2_fonts::U8g2TextStyle;
 use super::chip_layout::{Chip, ChipAction, Hover, Layout, Rect};
 use super::theme;
 use super::{body_top, prompt_baseline};
-use crate::kernel::drivers::block::BlockDevice;
+use crate::kernel::drivers::block::{BlockDevice, SharedDevice};
 use crate::kernel::drivers::cpu::CpuInfo;
 use crate::kernel::drivers::display::KernelDisplay;
 use crate::kernel::drivers::usb;
@@ -28,7 +28,7 @@ use crate::kernel::utils::math::{format_size, format_u32, format_u32_padded, wee
 use crate::kernel::utils::text::wrap_px;
 use crate::kernel::BootInfo;
 
-pub const PROMPT: &str = "mind> ";
+pub const PROMPT: &str = "mind_kernel> ";
 
 const BOOT_VALUE: &str = "UEFI x86_64";
 const EVENT_ROWS: usize = 3;
@@ -81,7 +81,7 @@ pub fn header_height(ui: Metrics) -> i32 {
 
 fn chip_specs() -> [(&'static str, ChipAction); 6] {
     [
-        (tr(Msg::ChipFiles), ChipAction::Command("ls")),
+        (tr(Msg::ChipStart), ChipAction::Command("start")),
         (tr(Msg::ChipDrives), ChipAction::Drives),
         (tr(Msg::ChipLang), ChipAction::Lang),
         (tr(Msg::ChipLog), ChipAction::Command("log")),
@@ -156,30 +156,103 @@ pub fn menu_item_at(rect: &MenuRect, x: i32, y: i32, items: usize) -> Option<usi
     Some(((y - top) / rect.row) as usize)
 }
 
+fn paint_corner_frame(display: &mut KernelDisplay, ui: Metrics, screen_w: i32) {
+    if !theme::active().hud_frame {
+        return;
+    }
+    let stroke = if ui.large_fonts() { 2 } else { 1 };
+    let edge = ui.scale(16).max(10);
+    let top = ui.scale(8).max(4);
+    let side = ui.scale(58).max(34);
+    let span = ui.scale(144).min((screen_w - edge * 2 - ui.scale(48)).max(24));
+    let notch = ui.scale(18).min(side / 2);
+    let line = |color| {
+        PrimitiveStyleBuilder::new()
+            .stroke_color(color)
+            .stroke_width(stroke)
+            .build()
+    };
+    let fill = |color| PrimitiveStyleBuilder::new().fill_color(color).build();
+    let _ = Line::new(Point::new(edge, top), Point::new(edge + span, top))
+        .into_styled(line(theme::border()))
+        .draw(display);
+    let _ = Line::new(Point::new(edge, top), Point::new(edge, top + side))
+        .into_styled(line(theme::border()))
+        .draw(display);
+    let _ = Line::new(Point::new(edge + span, top), Point::new(edge + span + notch, top + notch))
+        .into_styled(line(theme::accent_dim()))
+        .draw(display);
+    let right = screen_w - edge;
+    let _ = Line::new(Point::new(right, top), Point::new(right - span, top))
+        .into_styled(line(theme::border()))
+        .draw(display);
+    let _ = Line::new(Point::new(right, top), Point::new(right, top + side))
+        .into_styled(line(theme::border()))
+        .draw(display);
+    let _ = Line::new(Point::new(right - span, top), Point::new(right - span - notch, top + notch))
+        .into_styled(line(theme::accent_dim()))
+        .draw(display);
+    let bar_y = top + ui.scale(12);
+    let bar_w = ui.scale(22).max(1) as u32;
+    let bar_h = ui.scale(2).max(1) as u32;
+    let _ = Rectangle::new(
+        Point::new(edge + ui.scale(12), bar_y),
+        Size::new(bar_w, bar_h),
+    )
+    .into_styled(fill(theme::accent_dim()))
+    .draw(display);
+    let _ = Rectangle::new(
+        Point::new(right - ui.scale(12) - bar_w as i32, bar_y),
+        Size::new(bar_w, bar_h),
+    )
+    .into_styled(fill(theme::accent_dim()))
+    .draw(display);
+}
+
 pub fn paint_header(
     display: &mut KernelDisplay,
     ui: Metrics,
     screen_w: i32,
-    bg: Rgb888,
     hover: Option<Hover>,
     layout: &Layout,
+    home_visible: bool,
+    ram: Option<&str>,
 ) {
     let margin = ui.scale(40);
     let baseline = header_baseline(ui);
     let separator = separator_y(ui);
-    display.fill_rect_i32(0, 0, screen_w, separator + 2, bg);
+    display.fill_background_rect_i32(0, 0, screen_w, separator + 2);
+    paint_corner_frame(display, ui, screen_w);
 
     let clock = clock_text(cmos::seconds_of_day());
-    text(display, ui, &clock, margin, baseline, theme::TEAL);
+    text(display, ui, &clock, margin, baseline, theme::teal());
     let day = cmos::now()
         .map(|now| tr(weekday_msg(weekday(now.year as u32, now.month as u32, now.day as u32))))
         .unwrap_or("");
     let day_x = margin + ui.terminal_text_width(&clock) + ui.scale(18);
-    text(display, ui, day, day_x, baseline, theme::TEXT);
+    text(display, ui, day, day_x, baseline, theme::text());
 
     let title = format!("Mind OS {}", buildinfo::VERSION);
     let title_x = screen_w - margin - ui.terminal_text_width(&title);
-    text(display, ui, &title, title_x, baseline, theme::TEAL);
+    text(display, ui, &title, title_x, baseline, theme::teal());
+
+    if let Some(ram) = ram {
+        let ram_x = title_x - ui.scale(24) - ui.terminal_text_width(ram);
+        let day_w = ui.terminal_text_width(day);
+        if ram_x > day_x + day_w + ui.scale(16) {
+            text(display, ui, ram, ram_x, baseline, theme::overlay());
+        }
+    }
+
+    if !home_visible {
+        let line = Rectangle::new(
+            Point::new(margin, separator),
+            Size::new((screen_w - margin * 2).max(1) as u32, 1),
+        );
+        let style = PrimitiveStyleBuilder::new().fill_color(theme::border()).build();
+        let _ = line.into_styled(style).draw(display);
+        return;
+    }
 
     let home = tr(Msg::DashboardChip);
     let home_x = (screen_w - layout.home_text_w) / 2;
@@ -197,11 +270,11 @@ pub fn paint_header(
             Size::new(radius as u32, radius as u32),
         );
         let fill = PrimitiveStyleBuilder::new()
-            .fill_color(theme::SELECTION)
+            .fill_color(theme::selection())
             .build();
         let _ = shape.into_styled(fill).draw(display);
         let border = PrimitiveStyleBuilder::new()
-            .stroke_color(theme::TEAL)
+            .stroke_color(theme::teal())
             .stroke_width(if ui.large_fonts() { 2 } else { 1 })
             .build();
         let _ = shape.into_styled(border).draw(display);
@@ -212,7 +285,7 @@ pub fn paint_header(
         home,
         home_x,
         baseline,
-        if home_hover { theme::TEAL } else { theme::LAVENDER },
+        if home_hover { theme::teal() } else { theme::lavender() },
     );
     if !home_hover {
         let underline = Rectangle::new(
@@ -220,7 +293,7 @@ pub fn paint_header(
             Size::new(layout.home_text_w.max(1) as u32, 1),
         );
         let underline_style = PrimitiveStyleBuilder::new()
-            .fill_color(theme::SURFACE2)
+            .fill_color(theme::surface2())
             .build();
         let _ = underline.into_styled(underline_style).draw(display);
     }
@@ -229,7 +302,7 @@ pub fn paint_header(
         Point::new(margin, separator),
         Size::new((screen_w - margin * 2).max(1) as u32, 1),
     );
-    let style = PrimitiveStyleBuilder::new().fill_color(theme::BORDER).build();
+    let style = PrimitiveStyleBuilder::new().fill_color(theme::border()).build();
     let _ = line.into_styled(style).draw(display);
 }
 
@@ -266,11 +339,10 @@ pub fn paint(
     let event_w = (screen_w - margin - value_x).max(ui.scale(40));
     let wrap = |text: &str, max_px: i32| wrap_px(text, max_px, &|ch| ui.terminal_char_w(ch));
 
-    let drives: Vec<&dyn BlockDevice> = vfs
+    let drives: Vec<alloc::sync::Arc<SharedDevice>> = vfs
         .drives()
-        .iter()
+        .into_iter()
         .filter(|drive| drive.is_online())
-        .map(|drive| drive.as_ref())
         .collect();
     let usb = usb::dashboard_stats();
     let removable = drives.iter().filter(|drive| drive.is_removable()).count();
@@ -383,12 +455,12 @@ pub fn paint(
         for (index, line) in lines.iter().enumerate() {
             let baseline = top + index as i32 * row + ui.line_height();
             if index == 0 {
-                text(display, ui, label, label_x, baseline, theme::LABEL);
+                text(display, ui, label, label_x, baseline, theme::label());
                 if let Some(right) = right {
-                    text(display, ui, right, right_x, baseline, theme::SUBTEXT);
+                    text(display, ui, right, right_x, baseline, theme::subtext());
                 }
             }
-            text(display, ui, line, value_x, baseline, theme::TEXT);
+            text(display, ui, line, value_x, baseline, theme::text());
         }
         top += row * lines.len() as i32;
     }
@@ -398,14 +470,14 @@ pub fn paint(
     top += head;
     let active_id = vfs.current_drive().map(|drive| drive.id());
     if drives.is_empty() {
-        text(display, ui, tr(Msg::StorageOffline), label_x, top + ui.line_height(), theme::LABEL);
+        text(display, ui, tr(Msg::StorageOffline), label_x, top + ui.line_height(), theme::label());
         top += row;
     } else {
         for (index, drive) in drives.iter().take(shown_drives).enumerate() {
             let lines = &model_lines[index];
             let active = Some(drive.id()) == active_id;
-            let letter_color = if active { theme::GREEN } else { theme::TEAL };
-            let model_color = if active { theme::GREEN } else { theme::TEXT };
+            let letter_color = if active { theme::green() } else { theme::teal() };
+            let model_color = if active { theme::green() } else { theme::text() };
             let mut letter = String::new();
             letter.push((b'A' + (drive.id() % 26)) as char);
             letter.push(':');
@@ -414,7 +486,7 @@ pub fn paint(
                 let baseline = top + line_index as i32 * row + ui.line_height();
                 if line_index == 0 {
                     text(display, ui, &letter, label_x, baseline, letter_color);
-                    text(display, ui, &size_text, right_x, baseline, theme::SUBTEXT);
+                    text(display, ui, &size_text, right_x, baseline, theme::subtext());
                 }
                 text(display, ui, line, value_x, baseline, model_color);
             }
@@ -425,7 +497,7 @@ pub fn paint(
             let mut more = String::from("+");
             more.push_str(format_u32((drives.len() - shown_drives) as u32, &mut num_buf));
             more.push_str(tr(Msg::StorageMoreSuffix));
-            text(display, ui, &more, label_x, baseline, theme::LABEL);
+            text(display, ui, &more, label_x, baseline, theme::label());
             top += row;
         }
     }
@@ -434,11 +506,11 @@ pub fn paint(
     section(display, ui, margin, label_x, top, head, icon, Icon::Usb, tr(Msg::SectionUsb));
     top += head;
     for line in &controller_lines {
-        text(display, ui, line, label_x, top + ui.line_height(), theme::TEXT);
+        text(display, ui, line, label_x, top + ui.line_height(), theme::text());
         top += row;
     }
     for line in &kind_lines {
-        text(display, ui, line, label_x, top + ui.line_height(), theme::SUBTEXT);
+        text(display, ui, line, label_x, top + ui.line_height(), theme::subtext());
         top += row;
     }
     top += gap;
@@ -446,15 +518,15 @@ pub fn paint(
     section(display, ui, margin, label_x, top, head, icon, Icon::Events, tr(Msg::SectionEvents));
     top += head;
     if recent.is_empty() {
-        text(display, ui, tr(Msg::EventsEmpty), label_x, top + ui.line_height(), theme::LABEL);
+        text(display, ui, tr(Msg::EventsEmpty), label_x, top + ui.line_height(), theme::label());
     } else {
         for (index, event) in recent.iter().take(shown_events).enumerate() {
             let lines = &event_lines[index];
-            let color = if event.warn { theme::RED } else { theme::TEXT };
+            let color = if event.warn { theme::red() } else { theme::text() };
             for (line_index, line) in lines.iter().enumerate() {
                 let baseline = top + line_index as i32 * row + ui.line_height();
                 if line_index == 0 {
-                    text(display, ui, &clock_text(event.secs), label_x, baseline, theme::LABEL);
+                    text(display, ui, &clock_text(event.secs), label_x, baseline, theme::label());
                 }
                 text(display, ui, line, value_x, baseline, color);
             }
@@ -464,7 +536,7 @@ pub fn paint(
     if menu.is_none() {
         let hint = tr(Msg::DashboardHint);
         let hint_x = (screen_w - ui.terminal_text_width(hint)) / 2;
-        text(display, ui, hint, hint_x, hint_baseline, theme::LABEL);
+        text(display, ui, hint, hint_x, hint_baseline, theme::label());
     }
 
     paint_chips(display, ui, layout, menu, hover, None);
@@ -480,12 +552,11 @@ pub fn paint_chips_region(
     menu: Option<&Menu>,
     hover: Option<Hover>,
     region: Rect,
-    bg: Rgb888,
 ) {
     if region.w <= 0 || region.h <= 0 {
         return;
     }
-    display.fill_rect_i32(region.x, region.y, region.w, region.h, bg);
+    display.fill_background_rect_i32(region.x, region.y, region.w, region.h);
     paint_chips(display, ui, layout, menu, hover, Some(region));
     display.flush_rect_i32(region.x, region.y, region.w, region.h);
 }
@@ -515,11 +586,11 @@ fn paint_chips(
             Size::new(radius as u32, radius as u32),
         );
         let fill = PrimitiveStyleBuilder::new()
-            .fill_color(if hovered { theme::SELECTION } else { theme::SURFACE })
+            .fill_color(if hovered { theme::selection() } else { theme::surface() })
             .build();
         let _ = shape.into_styled(fill).draw(display);
         let border = PrimitiveStyleBuilder::new()
-            .stroke_color(if open || hovered { theme::TEAL } else { theme::BORDER })
+            .stroke_color(if open || hovered { theme::teal() } else { theme::border() })
             .stroke_width(stroke)
             .build();
         let _ = shape.into_styled(border).draw(display);
@@ -533,7 +604,7 @@ fn paint_chips(
             chip.label,
             text_x,
             baseline,
-            if open || hovered { theme::TEAL } else { theme::TEXT },
+            if open || hovered { theme::teal() } else { theme::text() },
         );
     }
 }
@@ -558,10 +629,10 @@ fn paint_menu(
         ),
         Size::new(radius as u32, radius as u32),
     );
-    let fill = PrimitiveStyleBuilder::new().fill_color(theme::SURFACE).build();
+    let fill = PrimitiveStyleBuilder::new().fill_color(theme::surface()).build();
     let _ = shape.into_styled(fill).draw(display);
     let border = PrimitiveStyleBuilder::new()
-        .stroke_color(theme::BORDER)
+        .stroke_color(theme::border())
         .stroke_width(stroke)
         .build();
     let _ = shape.into_styled(border).draw(display);
@@ -608,13 +679,13 @@ fn paint_menu_item(
     };
     let row = menu_row_rect(ui, rect, index);
     let fill = if menu.hover == Some(index) {
-        theme::SELECTION
+        theme::selection()
     } else {
-        theme::SURFACE
+        theme::surface()
     };
     display.fill_rect_i32(row.x, row.y, row.w, row.h, fill);
     let baseline = row.y + row.h / 2 + ui.line_height() / 2 - ui.scale(2);
-    let color = if item.active { theme::GREEN } else { theme::TEXT };
+    let color = if item.active { theme::green() } else { theme::text() };
     let max_px = (rect.w - rect.pad * 3).max(ui.scale(20));
     text(
         display,
@@ -628,7 +699,7 @@ fn paint_menu_item(
         let dot = ui.scale(3).clamp(2, 4);
         let dot_x = rect.x + rect.w - rect.pad - dot;
         let dot_y = row.y + (row.h - dot) / 2;
-        let style = PrimitiveStyleBuilder::new().fill_color(theme::GREEN).build();
+        let style = PrimitiveStyleBuilder::new().fill_color(theme::green()).build();
         let _ = Circle::new(Point::new(dot_x, dot_y), dot as u32)
             .into_styled(style)
             .draw(display);
@@ -718,12 +789,12 @@ fn section(
 ) {
     let icon_top = top + (head - icon) / 2;
     paint_icon(display, kind, margin, icon_top, icon);
-    text(display, ui, title, label_x, top + ui.line_height(), theme::TEAL);
+    text(display, ui, title, label_x, top + ui.line_height(), theme::teal());
 }
 
 fn paint_icon(display: &mut KernelDisplay, kind: Icon, x: i32, y: i32, size: i32) {
     let stroke = if size >= 18 { 2 } else { 1 };
-    let color = theme::TEAL;
+    let color = theme::teal();
     let style = PrimitiveStyleBuilder::new()
         .stroke_color(color)
         .stroke_width(stroke)

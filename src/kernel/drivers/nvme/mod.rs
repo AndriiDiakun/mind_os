@@ -16,6 +16,7 @@ use crate::kernel::drivers::block::{BlockDevice, SECTOR_SIZE};
 use crate::kernel::drivers::pci;
 use crate::kernel::fs::FsError;
 use crate::kernel::interrupts::{apic, dispatch, idt};
+use crate::kernel::memory::paging::kpti;
 use crate::kernel::task::{block_on, wait_until};
 use crate::kernel::utils::bootlog;
 use crate::kernel::utils::timer;
@@ -303,6 +304,24 @@ impl NvmeDrive {
         finished && !failed
     }
 
+    fn flush(&self) -> bool {
+        let cid = self.advance_cid();
+        let mut entry = SubmissionEntry::zeroed();
+        entry.flush(cid, self.nsid);
+        self.io.push(&entry);
+        self.regs.write(self.sq_doorbell(IO_QUEUE_ID), self.io.tail());
+        let finished = block_on(wait_until(TIMEOUT_MS, || {
+            while let Some(completion) = self.io.pop() {
+                if completion.cid() == cid {
+                    return Some(completion.status() == STATUS_SUCCESS);
+                }
+            }
+            None
+        }));
+        self.regs.write(self.cq_doorbell(IO_QUEUE_ID), self.io.head());
+        finished
+    }
+
     fn fill_batch(&self, start_lba: u32, count: u32, items: &mut [BatchItem]) -> (usize, u32) {
         let mut used = 0usize;
         let mut lba = start_lba;
@@ -402,6 +421,12 @@ impl BlockDevice for NvmeDrive {
         }
         Ok(())
     }
+
+    fn sync(&self) {
+        if !self.flush() {
+            bootlog::log(&format!("NVMe: drive {} flush failed\n", self.id));
+        }
+    }
 }
 
 pub fn detect(start_id: u8) -> Vec<Box<dyn BlockDevice>> {
@@ -444,6 +469,10 @@ pub fn detect(start_id: u8) -> Vec<Box<dyn BlockDevice>> {
 }
 
 extern "x86-interrupt" fn irq_handler(_frame: InterruptStackFrame) {
-    let _guard = dispatch::enter(dispatch::CLASS_DEVICE);
-    apic::send_eoi();
+    let from_user = kpti::enter_from();
+    {
+        let _guard = dispatch::enter(dispatch::CLASS_DEVICE);
+        apic::end_of_interrupt();
+    }
+    kpti::leave_to(from_user);
 }

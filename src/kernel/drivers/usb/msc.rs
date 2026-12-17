@@ -41,10 +41,12 @@ const SCSI_INQUIRY: u8 = 0x12;
 const SCSI_READ_CAPACITY: u8 = 0x25;
 const SCSI_READ10: u8 = 0x28;
 const SCSI_WRITE10: u8 = 0x2A;
+const SCSI_SYNCHRONIZE10: u8 = 0x35;
 
 const INQUIRY_BYTES: usize = 36;
 const SENSE_BYTES: usize = 18;
 const SENSE_NOT_READY: u8 = 0x02;
+const SENSE_ILLEGAL_REQUEST: u8 = 0x05;
 const SENSE_UNIT_ATTENTION: u8 = 0x06;
 const CAPACITY_BYTES: usize = 8;
 const CAPACITY_ATTEMPTS: usize = 2;
@@ -55,6 +57,7 @@ const RECOVERY_ATTEMPTS: u32 = 2;
 const PROBE_HARD_ATTEMPTS: u32 = 1;
 const PROBE_RECOVERY_ATTEMPTS: u32 = 1;
 const RUNTIME_BUDGET_MS: u64 = 2_000;
+const SYNC_BUDGET_MS: u64 = 8_000;
 
 const NO_DRIVE_ID: u8 = u8::MAX;
 
@@ -77,6 +80,7 @@ struct Storage {
     model: String,
     sectors: u32,
     dead: Arc<AtomicBool>,
+    no_flush: Arc<AtomicBool>,
 }
 
 impl Storage {
@@ -272,6 +276,44 @@ impl BlockDevice for UsbDrive {
             &mut data,
         )
         .map_err(|_| FsError::ReadError)
+    }
+
+    fn sync(&self) {
+        if !self.storage.alive() || self.storage.no_flush.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut hosts = super::HOSTS.lock();
+        let Some(host) = hosts.get_mut(self.storage.host) else {
+            return;
+        };
+        let budget = Budget::after(SYNC_BUDGET_MS);
+        host.set_budget(budget);
+        let mut cdb = [0u8; 10];
+        cdb[0] = SCSI_SYNCHRONIZE10;
+        let mut phase = Phase::None;
+        let result = bot(
+            host.as_mut(),
+            &self.storage,
+            &mut cdb,
+            10,
+            &mut phase,
+            budget,
+            Recovery::Full,
+        );
+        host.set_budget(budget.relaxed());
+        if result.is_err() {
+            if self.storage.no_flush.load(Ordering::Relaxed) {
+                bootlog::log(&format!(
+                    "USB: {} does not support cache flush, skipping it for this session\n",
+                    self.storage.model
+                ));
+            } else {
+                bootlog::log(&format!(
+                    "USB: {} cache flush failed\n",
+                    self.storage.model
+                ));
+            }
+        }
     }
 }
 
@@ -527,6 +569,7 @@ fn attach_with(
         model: String::from("USB storage"),
         sectors: 0,
         dead: Arc::new(AtomicBool::new(false)),
+        no_flush: Arc::new(AtomicBool::new(false)),
     };
     match inquiry(host, &storage, budget, recovery) {
         Ok(model) => storage.model = model,
@@ -831,6 +874,9 @@ fn condition_recovery(
         storage.target.address, key, code
     ));
     if key != SENSE_UNIT_ATTENTION && key != SENSE_NOT_READY {
+        if key == SENSE_ILLEGAL_REQUEST {
+            storage.no_flush.store(true, Ordering::Relaxed);
+        }
         return Err(UsbError::Halted);
     }
     retry_command(host, storage, cdb, cdb_len, phase, attempt, budget, recovery)

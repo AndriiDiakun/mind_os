@@ -19,8 +19,12 @@ pub const GLOW_NEAR: Rgb888 = Rgb888::new(62, 106, 120);
 
 pub const TITLE_LEFT: &str = "Mind";
 pub const TITLE_RIGHT: &str = "OS";
-pub const HINT: &str = "Hold SHIFT now to boot with verbose diagnostics";
-pub const FOOTER: &str = "Mind OS 0.1.0 | GPL-3.0-only | (C) 2026 Andrii Diakun";
+pub const HINT: &str = "Hold SHIFT now for verbose diagnostics | F11 for recovery";
+pub const FOOTER: &str = concat!(
+    "Mind OS ",
+    env!("CARGO_PKG_VERSION"),
+    " | GPL-3.0-only | (C) 2026 Andrii Diakun"
+);
 pub const FINAL_LABEL: &str = "System starting";
 
 pub const STAGES: [&str; 4] = [

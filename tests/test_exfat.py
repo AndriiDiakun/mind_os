@@ -123,7 +123,8 @@ def test_exfat_unit_tests_and_image() -> None:
     assert u32(fat, 6 * 4) == FAT_EOC
 
     bitmap = read_cluster(image, BITMAP_CLUSTER)
-    assert bitmap[0] == 0x3F
+    assert bitmap[0] == 0xFF
+    assert bitmap[1] == 0x01
 
     upcase_bytes = read_cluster(image, UPCASE_CLUSTER, 256)
     upcase = [u16(upcase_bytes, offset) for offset in range(0, 256, 2)]
@@ -164,3 +165,16 @@ def test_exfat_unit_tests_and_image() -> None:
     assert inner["first_cluster"] == 7
     assert inner["data_len"] == 5
     assert read_cluster(image, 7)[:5] == b"inner"
+
+    stream = parse_set(root, 8 * 32, upcase)
+    assert stream["name"] == "stream.bin"
+    assert stream["attributes"] & 0x10 == 0
+    assert stream["flags"] & 0x03 == 0x03
+    assert stream["hash"] == name_hash(upcase, stream["units"])
+    assert stream["valid_len"] == 1500
+    assert stream["first_cluster"] == 8
+    assert stream["data_len"] == 1500
+    assert u32(fat, 8 * 4) == 0
+    expected = bytes(value % 251 for value in range(1500))
+    written = b"".join(read_cluster(image, cluster) for cluster in (8, 9, 10))
+    assert written[:1500] == expected

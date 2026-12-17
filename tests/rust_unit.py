@@ -28,7 +28,16 @@ def run_rust_unit_tests(source: Path, name: str) -> None:
         cwd=ROOT,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     assert compile_result.returncode == 0, compile_result.stderr
-    run_result = subprocess.run([str(output)], cwd=ROOT, capture_output=True, text=True)
+    run_result = subprocess.run(
+        [str(output)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
     assert run_result.returncode == 0, run_result.stdout + run_result.stderr

@@ -121,6 +121,9 @@ const PORT_RECONNECT_TIMEOUT_MS: u64 = 250;
 const PORT_CONNECT_TIMEOUT_MS: u64 = 1000;
 const PORT_SCAN_TOTAL_MS: u64 = 3_000;
 const EVENT_POLL_MS: u64 = 1;
+const EVENT_SPIN_US: u64 = 50;
+const BULK_BUFFER_PAGES: usize = 16;
+const BULK_BUFFER_BYTES: usize = BULK_BUFFER_PAGES * DMA_PAGE_BYTES;
 const CRCR_ATTEMPTS: u32 = 3;
 const CRCR_RETRY_MS: u64 = 2;
 const PORT_ATTEMPTS: u8 = 2;
@@ -141,6 +144,13 @@ fn read_qword(address: usize) -> u64 {
 fn write_qword(address: usize, value: u64) {
     write_dword(address, value as u32);
     write_dword(address + 4, (value >> 32) as u32);
+}
+
+fn spin_for(cycles: u64) {
+    let deadline = timer::read_tsc().saturating_add(cycles);
+    while timer::read_tsc() < deadline {
+        core::hint::spin_loop();
+    }
 }
 
 fn write_bytes(address: usize, data: &[u8]) {
@@ -603,6 +613,7 @@ pub struct XhciHost {
     command: TrbRing,
     event: EventRing,
     data: DmaMemory,
+    bulk: DmaMemory,
     scratchpads: Option<Scratchpads>,
     slots: Vec<Option<Slot>>,
     quarantine: Vec<Slot>,
@@ -923,25 +934,27 @@ impl UsbHost for XhciHost {
     }
 
     fn bulk_out(&mut self, pipe: u8, data: &[u8]) -> Result<usize, UsbError> {
-        if data.len() > DMA_PAGE_BYTES {
+        if data.len() > BULK_BUFFER_BYTES {
             return Err(UsbError::Buffer);
         }
         if data.is_empty() {
             return Ok(0);
         }
-        write_bytes(self.data.page(0), data);
-        self.bulk_transfer(pipe, data.len())
+        let buffer = self.bulk.page(0);
+        write_bytes(buffer, data);
+        self.bulk_transfer(pipe, data.len(), buffer)
     }
 
     fn bulk_in(&mut self, pipe: u8, out: &mut [u8]) -> Result<usize, UsbError> {
-        if out.len() > DMA_PAGE_BYTES {
+        if out.len() > BULK_BUFFER_BYTES {
             return Err(UsbError::Buffer);
         }
         if out.is_empty() {
             return Ok(0);
         }
-        let transferred = self.bulk_transfer(pipe, out.len())?;
-        read_bytes(self.data.page(0), &mut out[..transferred]);
+        let buffer = self.bulk.page(0);
+        let transferred = self.bulk_transfer(pipe, out.len(), buffer)?;
+        read_bytes(buffer, &mut out[..transferred]);
         Ok(transferred)
     }
 
@@ -962,7 +975,7 @@ impl UsbHost for XhciHost {
     }
 
     fn bulk_limit(&self) -> usize {
-        DMA_PAGE_BYTES
+        BULK_BUFFER_BYTES
     }
 
     fn supports_split(&self) -> bool {
@@ -1341,16 +1354,31 @@ impl XhciHost {
         timeout_ms: u64,
         matches: F,
     ) -> Result<Event, UsbError> {
+        let ticking = timer::is_ticking();
         let deadline = timer::deadline_ms(timeout_ms.max(10));
+        let spin_cycles = timer::tsc_hz().map_or(0, |hz| hz / 1_000_000 * EVENT_SPIN_US);
+        let mut spins = 0u64;
         loop {
             self.drain_events();
             if let Some(position) = self.events.iter().position(&matches) {
                 return Ok(self.events.remove(position));
             }
-            if timer::timeout_elapsed(deadline) {
-                return Err(UsbError::Timeout);
+            if ticking {
+                if timer::timeout_elapsed(deadline) {
+                    return Err(UsbError::Timeout);
+                }
+                if spin_cycles == 0 {
+                    delay_ms(EVENT_POLL_MS);
+                } else {
+                    spin_for(spin_cycles);
+                }
+            } else {
+                spins = spins.saturating_add(1);
+                if spins >= timer::FALLBACK_SPINS {
+                    return Err(UsbError::Timeout);
+                }
+                core::hint::spin_loop();
             }
-            delay_ms(EVENT_POLL_MS);
         }
     }
 
@@ -1919,7 +1947,7 @@ impl XhciHost {
         ));
     }
 
-    fn submit(&mut self, index: usize, length: usize) -> Result<u64, UsbError> {
+    fn submit(&mut self, index: usize, length: usize, buffer: usize) -> Result<u64, UsbError> {
         let (slot, dci) = {
             let entry = self.pipes.get(index).ok_or(UsbError::NoDevice)?;
             if !entry.pipe.active {
@@ -1928,7 +1956,7 @@ impl XhciHost {
             (entry.slot, entry.dci)
         };
         let trb = Trb {
-            param: self.data.page(0) as u64,
+            param: buffer as u64,
             status: length as u32,
             control: (TRB_NORMAL << TRB_TYPE_SHIFT) | TRB_IOC,
         };
@@ -1937,7 +1965,7 @@ impl XhciHost {
         Ok(pointer)
     }
 
-    fn bulk_transfer(&mut self, pipe: u8, length: usize) -> Result<usize, UsbError> {
+    fn bulk_transfer(&mut self, pipe: u8, length: usize, buffer: usize) -> Result<usize, UsbError> {
         let index = pipe as usize;
         let (slot, dci, address, endpoint) = {
             let entry = self.pipes.get(index).ok_or(UsbError::NoDevice)?;
@@ -1961,7 +1989,7 @@ impl XhciHost {
         let timeout = self
             .budget
             .transfer_timeout_ms(BULK_TIMEOUT_MS, BULK_TIMEOUT_MS);
-        let pointer = self.submit(index, length)?;
+        let pointer = self.submit(index, length, buffer)?;
         match self.take_transfer_events_at(slot, dci, &[pointer], timeout) {
             Ok(event) => {
                 if completion_error(event.completion()).is_some() {
@@ -2264,6 +2292,7 @@ impl XhciHost {
     fn power_ports(&self) {
         let mut changed = 0;
         for port in 0..self.port_count as usize {
+            self.regs.write_port_pmsc(port, 0);
             let status = self.regs.read_port32(port);
             if status & XHCI_PORT_PP == 0 {
                 self.regs
@@ -2274,6 +2303,7 @@ impl XhciHost {
         if changed > 0 {
             delay_ms(PORT_POWER_MS);
         }
+        bootlog::log("USB: xHCI link power management disabled\n");
         if self.connected_ports() == 0 {
             self.wait_for(PORT_CONNECT_TIMEOUT_MS, || self.connected_ports() > 0);
         }
@@ -2431,7 +2461,7 @@ impl XhciHost {
         reconnected
     }
 
-    fn reset_port(&self, port: usize) -> bool {
+    fn reset_port(&self, port: usize, progress: &mut dyn FnMut()) -> bool {
         let mut status = self.regs.read_port32(port);
         if status & XHCI_PORT_CCS == 0 {
             bootlog::log(&format!(
@@ -2470,6 +2500,7 @@ impl XhciHost {
             if !self.power_cycle_port(port) {
                 return false;
             }
+            progress();
             self.clear_port_changes(port);
             status = self.regs.read_port32(port);
             if status & XHCI_PORT_CCS == 0 {
@@ -2482,10 +2513,10 @@ impl XhciHost {
                 return false;
             }
         }
-        self.issue_reset(port, status)
+        self.issue_reset(port, status, progress)
     }
 
-    fn issue_reset(&self, port: usize, status: u32) -> bool {
+    fn issue_reset(&self, port: usize, status: u32, progress: &mut dyn FnMut()) -> bool {
         let write = neutral_port(status) | XHCI_PORT_PR;
         bootlog::log(&format!(
             "USB: xHCI port {}: reset write {:#010x} over PORTSC {:#010x} ({})\n",
@@ -2495,10 +2526,11 @@ impl XhciHost {
             port_state(status)
         ));
         self.regs.write_port32(port, write);
+        progress();
         let started = timer::uptime_ms();
         let sampled = core::cell::Cell::new(started);
         let seen = core::cell::Cell::new(status);
-        let complete = self.wait_for(PORT_RESET_TIMEOUT_MS, || {
+        let complete = self.wait_for(PORT_RESET_TIMEOUT_MS, move || {
             let now = timer::uptime_ms();
             if now.saturating_sub(sampled.get()) < PORT_TRACE_STEP_MS {
                 return false;
@@ -2529,6 +2561,7 @@ impl XhciHost {
             port_state(status)
         ));
         self.clear_port_changes(port);
+        progress();
         complete
     }
 
@@ -2557,7 +2590,12 @@ impl XhciHost {
         }
     }
 
-    fn prepare_port(&self, port: usize, retry: bool) -> Option<DeviceSpeed> {
+    fn prepare_port(
+        &self,
+        port: usize,
+        retry: bool,
+        progress: &mut dyn FnMut(),
+    ) -> Option<DeviceSpeed> {
         if !self.ensure_port_power(port) {
             return None;
         }
@@ -2569,7 +2607,7 @@ impl XhciHost {
             return None;
         }
         self.clear_port_changes(port);
-        if !self.reset_port(port) {
+        if !self.reset_port(port, progress) {
             return None;
         }
         delay_ms(PORT_SETTLE_MS);
@@ -2654,7 +2692,7 @@ impl XhciHost {
             return;
         }
         progress();
-        let Some(speed) = self.prepare_port(port, failures > 0) else {
+        let Some(speed) = self.prepare_port(port, failures > 0, progress) else {
             bootlog::log(&format!(
                 "USB: xHCI port {}: attempt {} of {} failed\n",
                 port + 1,
@@ -2830,6 +2868,7 @@ pub fn init(controller: &UsbController, budget: Budget, progress: &mut dyn FnMut
     let command = TrbRing::new()?;
     let event = EventRing::new()?;
     let data = DmaMemory::new(2)?;
+    let bulk = DmaMemory::new(BULK_BUFFER_PAGES)?;
     let scratchpads = if scratchpad_count == 0 {
         None
     } else {
@@ -2856,6 +2895,7 @@ pub fn init(controller: &UsbController, budget: Budget, progress: &mut dyn FnMut
         command,
         event,
         data,
+        bulk,
         scratchpads,
         slots,
         quarantine: Vec::new(),

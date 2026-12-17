@@ -34,9 +34,9 @@ def log_step(step_name: str) -> None:
 
 def log_table(title: str, rows: list[tuple[str, str, str]]) -> None:
     table = Table(title=title, border_style="cyan")
-    table.add_column("Компонент", style="bold white")
-    table.add_column("Статус", justify="center")
-    table.add_column("Шлях / Деталі", style="dim")
+    table.add_column("Component", style="bold white")
+    table.add_column("Status", justify="center")
+    table.add_column("Path / Details", style="dim")
     for name, status, details in rows:
         table.add_row(name, status, details)
     console.print(table)

@@ -230,6 +230,21 @@ fn log_hidi2c_dsm(namespace: &aml::Namespace, block: usize, signature: u32, byte
     }
 }
 
+pub fn s5_types() -> Option<(u64, u64)> {
+    let blocks = definition_blocks();
+    if blocks.is_empty() {
+        return None;
+    }
+    let mut namespace = aml::Namespace::new();
+    for (block_index, block) in blocks.iter().enumerate() {
+        let bytes = unsafe {
+            core::slice::from_raw_parts(block.address as *const u8, block.length)
+        };
+        namespace.parse_block(block_index, bytes);
+    }
+    namespace.sleep_types()
+}
+
 pub struct I2cSource {
     pub device: String,
     pub controller: Option<String>,

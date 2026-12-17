@@ -92,6 +92,11 @@ pub fn init() -> bool {
         bootlog::log("IOAPIC: no IOAPIC entry in MADT, interrupt routing disabled\n");
         return false;
     }
+    let base = BASE.load(Ordering::Relaxed) as u64;
+    if !crate::kernel::memory::paging::ensure_device_range(base, 4096) {
+        bootlog::log("IOAPIC: controller page cannot be mapped uncached, interrupt routing disabled\n");
+        return false;
+    }
     unsafe {
         write_volatile(ioreg(IORESEL), IOAPIC_VER);
         let version = read_volatile(ioreg(IOWIN));

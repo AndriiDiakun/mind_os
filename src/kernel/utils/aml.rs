@@ -97,6 +97,7 @@ pub struct Namespace {
     nodes: Vec<Node>,
     spans: Vec<DeviceSpan>,
     methods: Vec<MethodSpan>,
+    sleep_types: Option<(u64, u64)>,
     block: usize,
 }
 
@@ -106,8 +107,13 @@ impl Namespace {
             nodes: Vec::new(),
             spans: Vec::new(),
             methods: Vec::new(),
+            sleep_types: None,
             block: 0,
         }
+    }
+
+    pub fn sleep_types(&self) -> Option<(u64, u64)> {
+        self.sleep_types
     }
 
     pub fn parse_block(&mut self, block: usize, bytes: &[u8]) {
@@ -217,6 +223,21 @@ impl Namespace {
                         offset += 1;
                         continue;
                     };
+                    if name
+                        .segments
+                        .last()
+                        .is_some_and(|segment| segment.trim_end_matches('_') == "_S5")
+                    {
+                        if let Data::Package(items) = &data {
+                            let mut values = items.iter().filter_map(|item| match item {
+                                Data::Integer(value) => Some(*value),
+                                _ => None,
+                            });
+                            if let (Some(first), Some(second)) = (values.next(), values.next()) {
+                                self.sleep_types = Some((first, second));
+                            }
+                        }
+                    }
                     if let Some(index) = node {
                         if name.segments.len() == 1 {
                             self.attach(index, &name.segments[0], data);
@@ -1034,6 +1055,19 @@ mod tests {
         let namespace = parse_tree(&tree);
         let node = namespace.find("\\TPD0").expect("device");
         assert!(node.crs_method);
+    }
+
+    #[test]
+    fn reads_s5_sleep_types() {
+        let node = name(
+            &["_S5_"],
+            &package(&[dword(5), dword(0), dword(0), dword(0)]),
+        );
+        let mut bytes = header();
+        bytes.extend_from_slice(&node);
+        let mut namespace = Namespace::new();
+        namespace.parse_block(0, &bytes);
+        assert_eq!(namespace.sleep_types(), Some((5, 0)));
     }
 
     #[test]

@@ -1,8 +1,11 @@
+use crate::kernel::memory::paging::kpti;
+use crate::kernel::user::fault;
 use crate::kernel::utils::sync::SpinMutex;
 use super::dispatch;
 use super::exceptions;
 use core::cell::UnsafeCell;
 use x86_64::instructions::interrupts::without_interrupts;
+use x86_64::instructions::tables::sidt;
 use x86_64::structures::idt::{InterruptDescriptorTable, InterruptStackFrame};
 
 static IDT: SpinMutex<UnsafeCell<Option<InterruptDescriptorTable>>> =
@@ -11,6 +14,7 @@ static IDT: SpinMutex<UnsafeCell<Option<InterruptDescriptorTable>>> =
 macro_rules! fatal_entry {
     ($table:ident.$field:ident, $name:expr) => {{
         extern "x86-interrupt" fn wrapper(frame: InterruptStackFrame) {
+            let _ = kpti::enter_from();
             exceptions::fatal(frame, $name, None)
         }
         $table.$field.set_handler_fn(wrapper)
@@ -20,19 +24,36 @@ macro_rules! fatal_entry {
 macro_rules! fatal_entry_diverging {
     ($table:ident.$field:ident, $name:expr) => {{
         extern "x86-interrupt" fn wrapper(frame: InterruptStackFrame) -> ! {
+            let _ = kpti::enter_from();
             exceptions::fatal(frame, $name, None)
         }
         $table.$field.set_handler_fn(wrapper)
     }};
 }
 
-macro_rules! fatal_entry_code {
-    ($table:ident.$field:ident, $name:expr) => {{
-        extern "x86-interrupt" fn wrapper(frame: InterruptStackFrame, code: u64) {
-            exceptions::fatal(frame, $name, Some(code))
+macro_rules! trap_entry {
+    ($table:ident.$field:ident, $kind:expr) => {{
+        extern "x86-interrupt" fn wrapper(frame: InterruptStackFrame) {
+            let _ = kpti::enter_from();
+            exceptions::trap(frame, $kind, None, 0)
         }
         $table.$field.set_handler_fn(wrapper)
     }};
+}
+
+macro_rules! trap_entry_code {
+    ($table:ident.$field:ident, $kind:expr) => {{
+        extern "x86-interrupt" fn wrapper(frame: InterruptStackFrame, code: u64) {
+            let _ = kpti::enter_from();
+            exceptions::trap(frame, $kind, Some(code), 0)
+        }
+        $table.$field.set_handler_fn(wrapper)
+    }};
+}
+
+pub fn table_range() -> (u64, usize) {
+    let pointer = sidt();
+    (pointer.base.as_u64(), pointer.limit as usize + 1)
 }
 
 pub fn init() {
@@ -42,30 +63,30 @@ pub fn init() {
     table.debug.set_handler_fn(exceptions::debug_handler);
     table.page_fault.set_handler_fn(exceptions::page_fault_handler);
 
-    fatal_entry!(table.divide_error, exceptions::EXC_DIVIDE_ERROR);
+    trap_entry!(table.divide_error, fault::KIND_DIVIDE_ERROR);
     unsafe {
         fatal_entry!(table.non_maskable_interrupt, exceptions::EXC_NMI)
             .set_stack_index(super::gdt::IST_NMI);
         fatal_entry_diverging!(table.machine_check, exceptions::EXC_MACHINE_CHECK)
             .set_stack_index(super::gdt::IST_MACHINE_CHECK);
     }
-    fatal_entry!(table.overflow, exceptions::EXC_OVERFLOW);
-    fatal_entry!(table.bound_range_exceeded, exceptions::EXC_BOUND_RANGE);
-    fatal_entry!(table.invalid_opcode, exceptions::EXC_INVALID_OPCODE);
-    fatal_entry!(table.device_not_available, exceptions::EXC_DEVICE_NOT_AVAILABLE);
-    fatal_entry!(table.x87_floating_point, exceptions::EXC_X87_FPE);
-    fatal_entry!(table.simd_floating_point, exceptions::EXC_SIMD_FPE);
-    fatal_entry!(table.virtualization, exceptions::EXC_VIRTUALIZATION);
-    fatal_entry!(table.hv_injection_exception, exceptions::EXC_HV_INJECTION);
+    trap_entry!(table.overflow, fault::KIND_OVERFLOW);
+    trap_entry!(table.bound_range_exceeded, fault::KIND_BOUND_RANGE);
+    trap_entry!(table.invalid_opcode, fault::KIND_INVALID_OPCODE);
+    trap_entry!(table.device_not_available, fault::KIND_DEVICE_NOT_AVAILABLE);
+    trap_entry!(table.x87_floating_point, fault::KIND_X87_FPE);
+    trap_entry!(table.simd_floating_point, fault::KIND_SIMD_FPE);
+    trap_entry!(table.virtualization, fault::KIND_VIRTUALIZATION);
+    trap_entry!(table.hv_injection_exception, fault::KIND_HV_INJECTION);
 
-    fatal_entry_code!(table.invalid_tss, exceptions::EXC_INVALID_TSS);
-    fatal_entry_code!(table.segment_not_present, exceptions::EXC_SEGMENT_NOT_PRESENT);
-    fatal_entry_code!(table.stack_segment_fault, exceptions::EXC_STACK_SEGMENT_FAULT);
-    fatal_entry_code!(table.general_protection_fault, exceptions::EXC_GPF);
-    fatal_entry_code!(table.alignment_check, exceptions::EXC_ALIGNMENT_CHECK);
-    fatal_entry_code!(table.cp_protection_exception, exceptions::EXC_CP_PROTECTION);
-    fatal_entry_code!(table.vmm_communication_exception, exceptions::EXC_VMM_COMMUNICATION);
-    fatal_entry_code!(table.security_exception, exceptions::EXC_SECURITY_EXCEPTION);
+    trap_entry_code!(table.invalid_tss, fault::KIND_INVALID_TSS);
+    trap_entry_code!(table.segment_not_present, fault::KIND_SEGMENT_NOT_PRESENT);
+    trap_entry_code!(table.stack_segment_fault, fault::KIND_STACK_SEGMENT_FAULT);
+    trap_entry_code!(table.general_protection_fault, fault::KIND_GENERAL_PROTECTION);
+    trap_entry_code!(table.alignment_check, fault::KIND_ALIGNMENT_CHECK);
+    trap_entry_code!(table.cp_protection_exception, fault::KIND_CP_PROTECTION);
+    trap_entry_code!(table.vmm_communication_exception, fault::KIND_VMM_COMMUNICATION);
+    trap_entry_code!(table.security_exception, fault::KIND_SECURITY_EXCEPTION);
 
     unsafe {
         table.double_fault
@@ -74,25 +95,31 @@ pub fn init() {
     }
 
     super::dispatch::wire(&mut table);
+    crate::kernel::user::syscall::install(&mut table);
 
     unsafe {
         *IDT.lock().get() = Some(table);
     }
 
+    let _ = load();
+}
+
+pub fn load() -> bool {
     let guard = IDT.lock();
-    if let Some(loaded) = unsafe { (*guard.get()).as_ref() } {
-        loaded.load();
+    match unsafe { (*guard.get()).as_ref() } {
+        Some(table) => {
+            table.load();
+            true
+        }
+        None => false,
     }
 }
 
 pub fn install(vector: usize) {
-    let Some(handler) = dispatch::handler_of(vector) else {
-        return;
-    };
     without_interrupts(|| {
         let guard = IDT.lock();
         if let Some(loaded) = unsafe { (*guard.get()).as_mut() } {
-            loaded[vector].set_handler_fn(handler);
+            dispatch::apply(vector, loaded);
         }
     });
 }

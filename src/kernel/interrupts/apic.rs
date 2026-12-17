@@ -1,15 +1,19 @@
 use super::dispatch;
+use crate::kernel::cpu::MAX_CPUS;
+use crate::kernel::memory::paging;
+use crate::kernel::memory::paging::kpti;
 use crate::kernel::utils::cmos;
 use crate::kernel::utils::port::{inb, outb};
 use crate::kernel::utils::bootlog;
 use crate::kernel::utils::timer;
 use alloc::format;
 use core::ptr::{read_volatile, write_volatile};
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use x86_64::registers::model_specific::Msr;
 use x86_64::structures::idt::InterruptStackFrame;
 
 pub const TIMER_VECTOR: usize = 32;
+pub const RESCHEDULE_VECTOR: usize = 0xF0;
 pub const SPURIOUS_VECTOR: u8 = 0xFF;
 
 const TICK_HZ: u64 = timer::TICK_HZ;
@@ -22,6 +26,7 @@ const REG_ID: usize = 0x020 / 4;
 const REG_ICR_LOW: usize = 0x300 / 4;
 const REG_ICR_HIGH: usize = 0x310 / 4;
 const ICR_SELF: u32 = 1 << 18;
+const ICR_DELIVERY_STATUS: u32 = 1 << 12;
 const REG_SPURIOUS: usize = 0x0F0 / 4;
 const REG_LVT_TIMER: usize = 0x320 / 4;
 const REG_LVT_LINT0: usize = 0x350 / 4;
@@ -37,6 +42,8 @@ const DIVIDE_BY_16: u32 = 0x3;
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static X2APIC: AtomicBool = AtomicBool::new(false);
+static FREQUENCY: AtomicU64 = AtomicU64::new(0);
+static CPU_IDS: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(u32::MAX) }; MAX_CPUS];
 
 const MSR_APIC_BASE: u32 = 0x1B;
 const MSR_X2APIC_BASE: u32 = 0x800;
@@ -68,12 +75,68 @@ fn write_reg(offset: usize, value: u32) {
     }
 }
 
-pub(crate) fn send_eoi() {
+pub(crate) fn end_of_interrupt() {
     write_reg(REG_EOI, 0);
 }
 
+pub(crate) fn lapic_id_full() -> u32 {
+    let raw = read_reg(REG_ID);
+    if X2APIC.load(Ordering::Relaxed) {
+        raw
+    } else {
+        raw >> 24
+    }
+}
+
 pub(crate) fn lapic_id() -> u8 {
-    (read_reg(REG_ID) >> 24) as u8
+    (lapic_id_full() & 0xFF) as u8
+}
+
+pub(crate) fn register_cpu(index: usize) {
+    if let Some(slot) = CPU_IDS.get(index) {
+        slot.store(lapic_id_full(), Ordering::Release);
+    }
+}
+
+pub(crate) fn cpu_id(index: usize) -> Option<u32> {
+    let id = CPU_IDS.get(index)?.load(Ordering::Acquire);
+    if id == u32::MAX {
+        None
+    } else {
+        Some(id)
+    }
+}
+
+pub(crate) fn send_reschedule(destination: u32) -> bool {
+    send_ipi(destination, RESCHEDULE_VECTOR as u32)
+}
+
+pub(crate) fn send_ipi(destination: u32, low: u32) -> bool {
+    let x2apic = X2APIC.load(Ordering::Relaxed);
+    if !x2apic && destination > 0xFF {
+        return false;
+    }
+    if !wait_delivery() {
+        return false;
+    }
+    let high = if x2apic {
+        destination
+    } else {
+        destination << 24
+    };
+    write_reg(REG_ICR_HIGH, high);
+    write_reg(REG_ICR_LOW, low);
+    true
+}
+
+fn wait_delivery() -> bool {
+    for _ in 0..1_000_000 {
+        if read_reg(REG_ICR_LOW) & ICR_DELIVERY_STATUS == 0 {
+            return true;
+        }
+        core::hint::spin_loop();
+    }
+    false
 }
 
 #[allow(dead_code)]
@@ -89,6 +152,11 @@ pub fn prepare() -> bool {
         bootlog::log("APIC: local APIC not available, timer disabled\n");
         return false;
     }
+    if !paging::ensure_device_range(base, 4096) {
+        bootlog::log("APIC: local APIC page cannot be mapped uncached, timer disabled\n");
+        return false;
+    }
+    bootlog::log(&format!("APIC: local APIC page {:#x} mapped uncached\n", base));
     let mut updated = raw;
     if raw & APIC_BASE_ENABLE == 0 {
         updated = raw | APIC_BASE_ENABLE;
@@ -99,6 +167,7 @@ pub fn prepare() -> bool {
         unsafe { Msr::new(MSR_APIC_BASE).write(updated) };
     }
     BASE.store(base as usize, Ordering::Relaxed);
+    register_cpu(0);
 
     write_reg(REG_TPR, 0);
     write_reg(REG_LVT_TIMER, LVT_MASKED);
@@ -113,8 +182,30 @@ pub fn prepare() -> bool {
         read_reg(REG_SPURIOUS)
     ));
 
-    dispatch::register(TIMER_VECTOR, "apic-timer", timer_handler);
     dispatch::register(SPURIOUS_VECTOR as usize, "apic-spurious", spurious_handler);
+    dispatch::register(RESCHEDULE_VECTOR, "apic-reschedule", reschedule_handler);
+    true
+}
+
+pub fn prepare_ap() -> bool {
+    let raw = unsafe { Msr::new(MSR_APIC_BASE).read() };
+    let base = raw & 0xFFFF_F000;
+    if base == 0 {
+        return false;
+    }
+    let mut updated = raw | APIC_BASE_ENABLE;
+    if X2APIC.load(Ordering::Relaxed) {
+        updated |= APIC_BASE_X2APIC;
+    }
+    if updated != raw {
+        unsafe { Msr::new(MSR_APIC_BASE).write(updated) };
+    }
+    write_reg(REG_TPR, 0);
+    write_reg(REG_LVT_TIMER, LVT_MASKED);
+    write_reg(REG_LVT_LINT0, LVT_MASKED);
+    write_reg(REG_LVT_LINT1, LVT_MASKED);
+    write_reg(REG_LVT_ERROR, LVT_MASKED);
+    write_reg(REG_SPURIOUS, 0x100 | SPURIOUS_VECTOR as u32);
     true
 }
 
@@ -131,13 +222,51 @@ pub fn start() -> bool {
     write_reg(REG_TIMER_DCR, DIVIDE_BY_16);
     write_reg(REG_TIMER_ICR, initial);
     write_reg(REG_LVT_TIMER, TIMER_VECTOR as u32 | LVT_PERIODIC);
+    FREQUENCY.store(frequency, Ordering::Release);
 
-    timer::set_ticking(true);
     bootlog::log(&format!(
-        "APIC: local APIC enabled, timer calibrated at {} kHz, tick at 100 Hz\n",
+        "APIC: local APIC programmed, timer calibrated at {} kHz, tick at 100 Hz\n",
         frequency / 1000
     ));
     true
+}
+
+pub fn start_cpu() -> bool {
+    let frequency = FREQUENCY.load(Ordering::Acquire);
+    if frequency == 0 {
+        return false;
+    }
+    let initial = ((frequency / TICK_HZ) as u32).max(16);
+    write_reg(REG_TIMER_DCR, DIVIDE_BY_16);
+    write_reg(REG_TIMER_ICR, initial);
+    write_reg(REG_LVT_TIMER, TIMER_VECTOR as u32 | LVT_PERIODIC);
+    true
+}
+
+pub fn verify() -> bool {
+    let start_ticks = timer::ticks();
+    let start_tsc = timer::read_tsc();
+    let budget = timer::tsc_hz().map(|hz| hz / 5);
+    let mut spins = 0u64;
+    loop {
+        if timer::ticks() != start_ticks {
+            return true;
+        }
+        match budget {
+            Some(limit) => {
+                if timer::read_tsc().wrapping_sub(start_tsc) > limit {
+                    return false;
+                }
+            }
+            None => {
+                spins = spins.saturating_add(1);
+                if spins >= timer::FALLBACK_SPINS {
+                    return false;
+                }
+            }
+        }
+        core::hint::spin_loop();
+    }
 }
 
 pub fn write_task_priority(class: u8) {
@@ -218,14 +347,16 @@ fn pit_count() -> u16 {
     }
 }
 
-extern "x86-interrupt" fn timer_handler(_frame: InterruptStackFrame) {
-    let _guard = dispatch::enter(dispatch::CLASS_TIMER);
-    timer::tick();
-    send_eoi();
+extern "x86-interrupt" fn spurious_handler(_frame: InterruptStackFrame) {
+    let from_user = kpti::enter_from();
+    if read_reg(REG_SPURIOUS) & (1 << 12) == 0 {
+        end_of_interrupt();
+    }
+    kpti::leave_to(from_user);
 }
 
-extern "x86-interrupt" fn spurious_handler(_frame: InterruptStackFrame) {
-    if read_reg(REG_SPURIOUS) & (1 << 12) == 0 {
-        send_eoi();
-    }
+extern "x86-interrupt" fn reschedule_handler(_frame: InterruptStackFrame) {
+    let from_user = kpti::enter_from();
+    end_of_interrupt();
+    kpti::leave_to(from_user);
 }

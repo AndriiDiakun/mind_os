@@ -7,6 +7,7 @@ same thing, and images are not code.
 |---|---|---|
 | Source code (`src/`, `scripts/`, `tests/`, `run.py`, `build.rs`) | GNU GPL v3.0 only | [LICENSE](LICENSE) |
 | Documentation and text (`README.md`, `README.uk.md`, `docs/INTERNALS.md`) | GNU GPL v3.0 only | [LICENSE](LICENSE) |
+| Technical report (`docs/PAPER.md`) | CC BY 4.0 | this file |
 | Images: UI concepts (`docs/concepts/`), screenshots and photos (`docs/screenshots/`) | CC BY 4.0 | this file |
 | Third-party crates | MPL-2.0 or MIT OR Apache-2.0 | [NOTICE](NOTICE) |
 
@@ -31,6 +32,20 @@ Suggested attribution:
 
 ```text
 UI concept by Andrii Diakun (Mind OS), CC BY 4.0.
+Source: https://github.com/AndriiDiakun/mind_os
+```
+
+## Technical report — CC BY 4.0
+
+`docs/PAPER.md` is a text document and is licensed under CC BY 4.0, so that it
+can be quoted and reused in academic work with attribution. The code it
+describes remains GPL-3.0-only.
+
+Suggested attribution:
+
+```text
+Andrii Diakun, "Mind OS: a bare-metal AI-native operating system in Rust with an
+integrated LLM inference engine", technical report, v1.0.0, CC BY 4.0.
 Source: https://github.com/AndriiDiakun/mind_os
 ```
 

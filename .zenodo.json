@@ -1,0 +1,43 @@
+{
+  "title": "Mind OS: an AI-native operating system in Rust with an integrated LLM inference engine",
+  "description": "<p><strong>Mind OS</strong> is an experimental 64-bit operating system written from scratch in Rust by <strong>Andrii Diakun</strong> (AI Architect &amp; Independent AI Researcher, ORCID 0009-0001-5573-1885). Its own UEFI loader boots a <code>no_std</code> kernel with SMP, Ring 3 processes, capabilities and preemptive multitasking; it owns FAT16/32 and exFAT with write support, read-only NTFS, ATA/AHCI/NVMe and a from-scratch USB stack (UHCI/OHCI/EHCI/xHCI). <strong>MindLM</strong>, the author's own <code>no_std</code> inference engine, runs GGUF language models inside a Ring 3 process with zero-copy weights and AVX2 kernels: Qwen2.5-Coder-0.5B-Instruct Q4_K_M answers at about 20 tokens per second on one core of a desktop CPU without a GPU, on a machine with no other operating system underneath.</p><p>v1.0.0 is the first citable release: source code, documentation, measured numbers and a reproducible QEMU bench.</p>",
+  "creators": [
+    {
+      "name": "Diakun, Andrii",
+      "orcid": "0009-0001-5573-1885",
+      "affiliation": "Independent researcher"
+    }
+  ],
+  "upload_type": "software",
+  "access_right": "open",
+  "license": "GPL-3.0-only",
+  "version": "1.0.0",
+  "language": "eng",
+  "keywords": [
+    "operating system",
+    "AI-native",
+    "bare metal",
+    "Rust",
+    "no_std",
+    "UEFI",
+    "x86_64",
+    "SMP",
+    "Ring 3",
+    "FAT32",
+    "exFAT",
+    "NVMe",
+    "USB",
+    "large language models",
+    "GGUF",
+    "LLM inference",
+    "local AI",
+    "resource-efficient AI"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "https://github.com/AndriiDiakun/mind_os",
+      "relation": "isSupplementTo",
+      "scheme": "url"
+    }
+  ]
+}

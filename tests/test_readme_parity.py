@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from urllib.parse import unquote
 
 import pytest
 
@@ -87,4 +88,4 @@ def test_local_targets_resolve(readme: Path) -> None:
 def is_missing_local_target(target: str) -> bool:
     if target.startswith(("http://", "https://", "mailto:", "#", "..")):
         return False
-    return not (ROOT / target).exists()
+    return not (ROOT / unquote(target)).exists()

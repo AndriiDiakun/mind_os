@@ -164,6 +164,25 @@ impl FatFs {
         cluster: u32,
         name: &str,
     ) -> Result<(), FsError> {
+        self.delete_entry(drive, cluster, name, false)
+    }
+
+    pub(crate) fn delete_dir(
+        &self,
+        drive: &dyn BlockDevice,
+        cluster: u32,
+        name: &str,
+    ) -> Result<(), FsError> {
+        self.delete_entry(drive, cluster, name, true)
+    }
+
+    fn delete_entry(
+        &self,
+        drive: &dyn BlockDevice,
+        cluster: u32,
+        name: &str,
+        want_dir: bool,
+    ) -> Result<(), FsError> {
         let located = self
             .entries_with_slots(drive, cluster)?
             .into_iter()
@@ -171,8 +190,23 @@ impl FatFs {
                 name_matches(&entry.file.name, name) || name_matches(&entry.file.short_name, name)
             })
             .ok_or(FsError::NotFound)?;
-        if located.file.is_dir {
-            return Err(FsError::IsDir);
+        if located.file.is_dir != want_dir {
+            return Err(if want_dir {
+                FsError::NotDir
+            } else {
+                FsError::IsDir
+            });
+        }
+        if want_dir {
+            if located.file.first_cluster < 2 {
+                return Err(FsError::Corrupt);
+            }
+            if !self
+                .entries_with_slots(drive, located.file.first_cluster)?
+                .is_empty()
+            {
+                return Err(FsError::DirNotEmpty);
+            }
         }
         let sectors = self.directory_sectors(drive, cluster)?;
         let position = sectors

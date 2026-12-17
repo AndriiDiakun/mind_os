@@ -271,6 +271,10 @@ impl XhciRegs {
     pub fn write_port32(&self, port: usize, value: u32) {
         self.write_op32(XHCI_OP_PORTSC + port * 0x10, value);
     }
+
+    pub fn write_port_pmsc(&self, port: usize, value: u32) {
+        self.write_op32(XHCI_OP_PORTSC + port * 0x10 + 4, value);
+    }
 }
 
 pub struct EhciRegs {

@@ -25,7 +25,7 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use crate::kernel::drivers::input::MouseBatch;
 use crate::kernel::drivers::keys::Key;
@@ -39,13 +39,14 @@ use crate::kernel::utils::sync::SpinMutex;
 use crate::kernel::utils::timer;
 
 static HOSTS: SpinMutex<Vec<Box<dyn UsbHost>>> = SpinMutex::new(Vec::new());
-static LAST_POLL_TICK: AtomicU64 = AtomicU64::new(u64::MAX);
+static LAST_POLL_MS: AtomicU64 = AtomicU64::new(u64::MAX);
 static LAST_HOTPLUG_MS: AtomicU64 = AtomicU64::new(0);
 static KEY_CALLS: AtomicU64 = AtomicU64::new(0);
 static KEY_POLLS: AtomicU64 = AtomicU64::new(0);
 static MOUSE_CALLS: AtomicU64 = AtomicU64::new(0);
 static MOUSE_POLLS: AtomicU64 = AtomicU64::new(0);
 
+const KEY_POLL_INTERVAL_MS: u64 = 10;
 const HOST_SCAN_BUDGET_MS: u64 = 2_000;
 const HOTPLUG_CONTROL_MS: u64 = 300;
 const HID_BUDGET_MS: u64 = 2_000;
@@ -231,18 +232,68 @@ fn log_digests() {
 
 pub fn poll_key() -> Option<Key> {
     KEY_CALLS.fetch_add(1, Ordering::Relaxed);
-    let now = timer::ticks();
-    if now == LAST_POLL_TICK.load(Ordering::Relaxed) {
+    let now = timer::uptime_ms();
+    let last = LAST_POLL_MS.load(Ordering::Relaxed);
+    if last != u64::MAX && now.saturating_sub(last) < KEY_POLL_INTERVAL_MS {
         return None;
     }
-    LAST_POLL_TICK.store(now, Ordering::Relaxed);
+    LAST_POLL_MS.store(now, Ordering::Relaxed);
     KEY_POLLS.fetch_add(1, Ordering::Relaxed);
-    hid::poll(&mut HOSTS.lock())
+    let Some(mut hosts) = HOSTS.try_lock() else {
+        return None;
+    };
+    let key = hid::poll(&mut hosts);
+    drop(hosts);
+    if let Some(key) = key {
+        note_usb_key(key, now);
+    }
+    key
+}
+
+fn note_usb_key(key: Key, now: u64) {
+    static SEEN: AtomicU32 = AtomicU32::new(0);
+    let count = SEEN.fetch_add(1, Ordering::Relaxed);
+    if count < 16 {
+        bootlog::log(&format!(
+            "USB: key {} {} at {} ms\n",
+            count + 1,
+            key_name(key),
+            now
+        ));
+    }
+}
+
+fn key_name(key: Key) -> &'static str {
+    match key {
+        Key::Char(_) => "char",
+        Key::Backspace => "backspace",
+        Key::Enter => "enter",
+        Key::Up => "up",
+        Key::Down => "down",
+        Key::Left => "left",
+        Key::Right => "right",
+        Key::Home => "home",
+        Key::End => "end",
+        Key::PageUp => "page-up",
+        Key::PageDown => "page-down",
+        Key::Delete => "delete",
+        Key::Escape => "escape",
+        Key::Tab => "tab",
+        Key::Save => "save",
+        Key::Layout => "layout",
+        Key::Copy => "copy",
+        Key::Paste => "paste",
+        Key::F11 => "f11",
+    }
 }
 
 pub fn poll_mouse() -> MouseBatch {
     MOUSE_CALLS.fetch_add(1, Ordering::Relaxed);
-    let batch = hid::poll_mouse(&mut HOSTS.lock());
+    let Some(mut hosts) = HOSTS.try_lock() else {
+        return MouseBatch::new();
+    };
+    let batch = hid::poll_mouse(&mut hosts);
+    drop(hosts);
     MOUSE_POLLS.fetch_add(1, Ordering::Relaxed);
     batch
 }
@@ -413,6 +464,7 @@ pub fn init(controllers: &[UsbController], progress: &mut dyn FnMut()) {
         progress();
     }
     log_stage("controllers ready", started);
+    progress();
 
     let handovers: usize = hosts
         .iter()
@@ -433,6 +485,7 @@ pub fn init(controllers: &[UsbController], progress: &mut dyn FnMut()) {
 
     scan_hosts(&mut hosts, progress);
     log_stage("hub scan done", started);
+    progress();
 
     if !hosts.is_empty() {
         delay_ms(RESCAN_DELAY_MS);
@@ -442,6 +495,7 @@ pub fn init(controllers: &[UsbController], progress: &mut dyn FnMut()) {
         }
         scan_hosts(&mut hosts, progress);
         log_stage("hub rescan done", started);
+        progress();
     }
 
     let host_count = hosts.len();
@@ -449,8 +503,10 @@ pub fn init(controllers: &[UsbController], progress: &mut dyn FnMut()) {
     HOSTS.lock().extend(hosts);
     probe_hid(&mut HOSTS.lock(), progress);
     log_stage("hid probe done", started);
+    progress();
     probe_storage(&mut HOSTS.lock(), progress);
     log_stage("storage probe done", started);
+    progress();
     log_digests();
     bootlog::log(&format!(
         "USB: init done, {} host(s), {} device(s) in {} ms\n",
@@ -458,4 +514,5 @@ pub fn init(controllers: &[UsbController], progress: &mut dyn FnMut()) {
         device_count,
         timer::uptime_ms().wrapping_sub(started)
     ));
+    progress();
 }

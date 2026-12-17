@@ -1,8 +1,10 @@
 use super::apic;
+use crate::kernel::cpu::{self, MAX_CPUS};
 use crate::kernel::utils::sync::SpinMutex;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU8, Ordering};
-use x86_64::structures::idt::{InterruptDescriptorTable, InterruptStackFrame};
+use x86_64::structures::idt::{Entry, HandlerFunc, InterruptDescriptorTable, InterruptStackFrame};
+use x86_64::VirtAddr;
 
 pub type Handler = extern "x86-interrupt" fn(InterruptStackFrame);
 
@@ -16,17 +18,33 @@ const FIRST_VECTOR: usize = 0x20;
 const LAST_VECTOR: usize = 0xFF;
 const VECTORS: usize = LAST_VECTOR - FIRST_VECTOR + 1;
 
-struct Entry {
-    name: &'static str,
-    #[allow(dead_code)]
-    class: u8,
-    handler: Handler,
+enum Target {
+    Interrupt(Handler),
+    Address(u64),
 }
 
-static TABLE: SpinMutex<[Option<Entry>; VECTORS]> = SpinMutex::new([const { None }; VECTORS]);
-static TPR: AtomicU8 = AtomicU8::new(0);
+impl Target {
+    fn apply(&self, entry: &mut Entry<HandlerFunc>) {
+        match self {
+            Self::Interrupt(handler) => {
+                entry.set_handler_fn(*handler);
+            }
+            Self::Address(address) => unsafe {
+                entry.set_handler_addr(VirtAddr::new(*address));
+            },
+        }
+    }
+}
 
-pub fn register(vector: usize, name: &'static str, handler: Handler) -> bool {
+struct Slot {
+    name: &'static str,
+    target: Target,
+}
+
+static TABLE: SpinMutex<[Option<Slot>; VECTORS]> = SpinMutex::new([const { None }; VECTORS]);
+static TPR: [AtomicU8; MAX_CPUS] = [const { AtomicU8::new(0) }; MAX_CPUS];
+
+fn insert(vector: usize, slot: Slot) -> bool {
     if !(FIRST_VECTOR..=LAST_VECTOR).contains(&vector) {
         return false;
     }
@@ -35,21 +53,28 @@ pub fn register(vector: usize, name: &'static str, handler: Handler) -> bool {
     if table[index].is_some() {
         return false;
     }
-    table[index] = Some(Entry {
-        name,
-        class: class_of(vector),
-        handler,
-    });
+    table[index] = Some(slot);
     true
 }
 
-pub fn class_of(vector: usize) -> u8 {
-    (vector as u8) & 0xF0
+pub fn register(vector: usize, name: &'static str, handler: Handler) -> bool {
+    insert(
+        vector,
+        Slot {
+            name,
+            target: Target::Interrupt(handler),
+        },
+    )
 }
 
-pub fn handler_of(vector: usize) -> Option<Handler> {
-    let index = vector.checked_sub(FIRST_VECTOR).filter(|i| *i < VECTORS)?;
-    TABLE.lock()[index].as_ref().map(|entry| entry.handler)
+pub fn register_address(vector: usize, name: &'static str, address: u64) -> bool {
+    insert(
+        vector,
+        Slot {
+            name,
+            target: Target::Address(address),
+        },
+    )
 }
 
 pub fn registered() -> Vec<&'static str> {
@@ -57,30 +82,46 @@ pub fn registered() -> Vec<&'static str> {
         .lock()
         .iter()
         .flatten()
-        .map(|entry| entry.name)
+        .map(|slot| slot.name)
         .collect()
 }
 
 pub fn wire(table: &mut InterruptDescriptorTable) {
     let guard = TABLE.lock();
     for (index, slot) in guard.iter().enumerate() {
-        if let Some(entry) = slot {
-            table[index + FIRST_VECTOR].set_handler_fn(entry.handler);
+        if let Some(slot) = slot {
+            slot.target.apply(&mut table[index + FIRST_VECTOR]);
         }
     }
 }
 
-pub struct PriorityGuard(u8);
+pub fn apply(vector: usize, table: &mut InterruptDescriptorTable) {
+    let Some(index) = vector
+        .checked_sub(FIRST_VECTOR)
+        .filter(|index| *index < VECTORS)
+    else {
+        return;
+    };
+    if let Some(slot) = TABLE.lock()[index].as_ref() {
+        slot.target.apply(&mut table[vector]);
+    }
+}
+
+pub struct PriorityGuard {
+    index: usize,
+    previous: u8,
+}
 
 pub fn enter(class: u8) -> PriorityGuard {
-    let previous = TPR.swap(class, Ordering::Relaxed);
+    let index = cpu::current();
+    let previous = TPR[index].swap(class, Ordering::Relaxed);
     apic::write_task_priority(class);
-    PriorityGuard(previous)
+    PriorityGuard { index, previous }
 }
 
 impl Drop for PriorityGuard {
     fn drop(&mut self) {
-        TPR.store(self.0, Ordering::Relaxed);
-        apic::write_task_priority(self.0);
+        TPR[self.index].store(self.previous, Ordering::Relaxed);
+        apic::write_task_priority(self.previous);
     }
 }

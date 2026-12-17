@@ -325,7 +325,7 @@ impl FileSystem for Ntfs {
         if record.base_ref != 0 {
             return Err(FsError::UnsupportedFeature);
         }
-        let reader = file::NtfsReader::open(&record, self.part_start, &self.boot, entry.name.clone())?;
+        let reader = file::NtfsReader::open(&record, self.part_start, &self.boot)?;
         Ok(Box::new(reader))
     }
 }

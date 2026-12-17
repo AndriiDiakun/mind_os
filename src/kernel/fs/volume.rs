@@ -5,8 +5,7 @@ use crate::kernel::fs::detect::FsKind;
 use crate::kernel::fs::entry::{FsEntry, NodeId};
 use crate::kernel::fs::FsError;
 
-pub trait FileReader {
-    fn name(&self) -> &str;
+pub trait FileReader: Send {
     fn size(&self) -> u64;
     fn read(&mut self, drive: &dyn BlockDevice, buf: &mut [u8]) -> Result<usize, FsError>;
     #[allow(dead_code)]
@@ -18,7 +17,15 @@ pub trait FileReader {
     ) -> Result<usize, FsError>;
 }
 
-pub trait FileSystem {
+pub trait FileWriter: Send {
+    fn write(&mut self, drive: &dyn BlockDevice, buf: &[u8]) -> Result<usize, FsError>;
+    fn reserve(&mut self, _drive: &dyn BlockDevice, _size: u64) -> Result<(), FsError> {
+        Ok(())
+    }
+    fn finish(&mut self, drive: &dyn BlockDevice) -> Result<(), FsError>;
+}
+
+pub trait FileSystem: Send {
     fn kind(&self) -> FsKind;
     fn is_writable(&self) -> bool {
         false
@@ -45,6 +52,14 @@ pub trait FileSystem {
     ) -> Result<(), FsError> {
         Err(FsError::ReadOnlyFs)
     }
+    fn create_writer(
+        &self,
+        _drive: &dyn BlockDevice,
+        _dir: NodeId,
+        _name: &str,
+    ) -> Result<Box<dyn FileWriter>, FsError> {
+        Err(FsError::ReadOnlyFs)
+    }
     fn create_dir(
         &self,
         _drive: &dyn BlockDevice,
@@ -54,6 +69,14 @@ pub trait FileSystem {
         Err(FsError::ReadOnlyFs)
     }
     fn delete_file(
+        &self,
+        _drive: &dyn BlockDevice,
+        _dir: NodeId,
+        _name: &str,
+    ) -> Result<(), FsError> {
+        Err(FsError::ReadOnlyFs)
+    }
+    fn delete_dir(
         &self,
         _drive: &dyn BlockDevice,
         _dir: NodeId,

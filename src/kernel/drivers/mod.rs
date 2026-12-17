@@ -15,6 +15,7 @@ pub mod led_state;
 pub mod leds;
 pub mod nvme;
 pub mod pci;
+pub mod pci_caps;
 pub mod ps2;
 pub mod ps2_leds;
 pub mod ps2_mouse;

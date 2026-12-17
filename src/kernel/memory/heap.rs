@@ -107,12 +107,19 @@ impl LinkedListAllocator {
     pub fn alloc(&mut self, layout: Layout) -> *mut u8 {
         let align = layout.align().max(BLOCK_ALIGN);
         let size = block_size(layout.size());
+        let limit = self.node_limit();
 
         let mut current: *mut *mut FreeBlock = &mut self.head;
+        let mut steps = 0usize;
         loop {
             let block_ptr = unsafe { *current };
             if block_ptr.is_null() {
                 break;
+            }
+            steps += 1;
+            if steps > limit {
+                self.corrupt = true;
+                return null_mut();
             }
             unsafe {
                 let raw_addr = block_ptr as usize;
@@ -192,7 +199,12 @@ impl LinkedListAllocator {
         self.live_class_bytes[class] = self.live_class_bytes[class].saturating_sub(size);
     }
 
+    fn node_limit(&self) -> usize {
+        self.total_bytes / BLOCK_ALIGN + 1
+    }
+
     fn free_contains(&self, block: *mut FreeBlock) -> bool {
+        let limit = self.node_limit();
         let mut current = self.head;
         let mut steps = 0usize;
         while !current.is_null() {
@@ -200,7 +212,7 @@ impl LinkedListAllocator {
                 return true;
             }
             steps += 1;
-            if steps >= WALK_LIMIT {
+            if steps > limit {
                 return false;
             }
             unsafe {
@@ -211,9 +223,16 @@ impl LinkedListAllocator {
     }
 
     unsafe fn insert_sorted(&mut self, block: *mut FreeBlock) {
+        let limit = self.node_limit();
         let mut previous: *mut FreeBlock = null_mut();
         let mut current = self.head;
+        let mut steps = 0usize;
         while !current.is_null() {
+            steps += 1;
+            if steps > limit {
+                self.corrupt = true;
+                return;
+            }
             if current as usize > block as usize {
                 break;
             }
@@ -229,8 +248,15 @@ impl LinkedListAllocator {
     }
 
     unsafe fn coalesce(&mut self) {
+        let limit = self.node_limit();
+        let mut steps = 0usize;
         let mut current = self.head;
         while !current.is_null() {
+            steps += 1;
+            if steps > limit {
+                self.corrupt = true;
+                return;
+            }
             let next = (*current).next;
             if !next.is_null() && current as usize + (*current).size == next as usize {
                 (*current).size += (*next).size;

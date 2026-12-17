@@ -74,6 +74,7 @@ struct Keyboard {
     led_failures: u8,
     started: bool,
     errored: bool,
+    logged: u8,
 }
 
 struct Mouse {
@@ -425,6 +426,7 @@ fn attach_keyboard(
         led_failures: 0,
         started: false,
         errored: false,
+        logged: 0,
     };
     keyboard.sync_leds(host);
     KEYBOARDS.lock().push(keyboard);
@@ -635,6 +637,22 @@ impl Keyboard {
 
     fn apply(&mut self, report: &[u8; KEYBOARD_REPORT_BYTES]) {
         let now = timer::uptime_ms();
+        if self.logged < 6 {
+            self.logged += 1;
+            bootlog::log(&format!(
+                "USB: HID report addr {} (vid {:#06x}): {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x}\n",
+                self.address,
+                self.vendor_id,
+                report[0],
+                report[1],
+                report[2],
+                report[3],
+                report[4],
+                report[5],
+                report[6],
+                report[7]
+            ));
+        }
         let previous = self.modifiers;
         self.modifiers = report[0];
         let alt_shift = report[0] & MODIFIER_ALT != 0 && report[0] & MODIFIER_SHIFT != 0;
@@ -663,6 +681,8 @@ impl Keyboard {
                     USAGE_C => Some(Key::Copy),
                     USAGE_S => Some(Key::Save),
                     USAGE_V => Some(Key::Paste),
+                    0x52 => Some(Key::PageUp),
+                    0x51 => Some(Key::PageDown),
                     _ => None,
                 }
             } else if alt && usage == USAGE_TAB {
@@ -805,7 +825,10 @@ fn key_for_usage(usage: u8, shift: bool, caps: bool) -> Option<Key> {
         0x52 => Key::Up,
         0x4A => Key::Home,
         0x4D => Key::End,
+        0x4B => Key::PageUp,
+        0x4E => Key::PageDown,
         0x4C => Key::Delete,
+        0x44 => Key::F11,
         other => {
             let physical = keymap::hid_physical(other)?;
             Key::Char(keymap::char_for(keymap::layout(), physical, shift, caps))

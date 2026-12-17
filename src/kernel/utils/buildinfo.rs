@@ -1,4 +1,4 @@
-pub const VERSION: &str = "0.1.0";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub const STAMP: &str = match option_env!("MINDOS_BUILD_STAMP") {
     Some(stamp) => stamp,

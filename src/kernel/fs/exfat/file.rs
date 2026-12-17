@@ -1,4 +1,3 @@
-use alloc::string::String;
 use alloc::vec;
 use crate::kernel::drivers::block::BlockDevice;
 use crate::kernel::fs::volume::FileReader;
@@ -9,18 +8,16 @@ use super::stream::Stream;
 pub struct ExFatReader {
     layout: Layout,
     stream: Stream,
-    name: String,
     pos: u64,
     cluster: u32,
     cluster_index: u64,
 }
 
 impl ExFatReader {
-    pub fn new(layout: Layout, stream: Stream, name: String) -> Self {
+    pub fn new(layout: Layout, stream: Stream) -> Self {
         Self {
             layout,
             stream,
-            name,
             pos: 0,
             cluster: stream.first_cluster,
             cluster_index: 0,
@@ -87,10 +84,6 @@ impl ExFatReader {
 }
 
 impl FileReader for ExFatReader {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
     fn size(&self) -> u64 {
         self.stream.data_len
     }

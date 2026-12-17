@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use uefi::table::runtime::RuntimeServices;
 use uefi::table::{Runtime, SystemTable};
+use crate::kernel::drivers::block::BlockDevice;
 use crate::kernel::fs::{err_text, parse_drive_id, FatFs, FsError, PartitionKind, VfsManager};
 use crate::kernel::terminal::commands::CommandOutput;
 use crate::kernel::terminal::theme;
@@ -46,7 +47,7 @@ enum InstallError {
 }
 
 fn error(text: &'static str) -> CommandOutput {
-    CommandOutput::Single(String::from(text), theme::RED)
+    CommandOutput::Single(String::from(text), theme::red())
 }
 
 fn fail(err: InstallError) -> CommandOutput {
@@ -86,9 +87,9 @@ fn whole_disk_hint(letters: &str) -> CommandOutput {
     CommandOutput::Multiple(vec![
         (
             format!("{} {}", tr(Msg::InstallWholeDisk), letters),
-            theme::RED,
+            theme::red(),
         ),
-        (String::from(tr(Msg::InstallWholeDiskHint)), theme::OVERLAY),
+        (String::from(tr(Msg::InstallWholeDiskHint)), theme::overlay()),
     ])
 }
 
@@ -109,31 +110,31 @@ fn missing_target(vfs: &VfsManager, id: u8) -> CommandOutput {
 
 fn list(vfs: &VfsManager) -> CommandOutput {
     let targets = target::candidates(vfs);
-    let mut lines = vec![(String::from(tr(Msg::InstallTitle)), theme::MAUVE)];
+    let mut lines = vec![(String::from(tr(Msg::InstallTitle)), theme::mauve())];
     if targets.is_empty() {
         let whole = target::whole_disk_ids(vfs);
         if whole.is_empty() {
-            lines.push((String::from(tr(Msg::InstallNoTargets)), theme::RED));
+            lines.push((String::from(tr(Msg::InstallNoTargets)), theme::red()));
         } else {
             lines.push((
                 format!("{} {}", tr(Msg::InstallWholeDisk), whole_disk_letters(&whole)),
-                theme::RED,
+                theme::red(),
             ));
-            lines.push((String::from(tr(Msg::InstallWholeDiskHint)), theme::OVERLAY));
+            lines.push((String::from(tr(Msg::InstallWholeDiskHint)), theme::overlay()));
         }
     } else {
         for candidate in &targets {
-            lines.push((target_line(candidate), theme::TEAL));
+            lines.push((target_line(candidate), theme::teal()));
         }
     }
-    lines.push((String::from(tr(Msg::InstallUsage)), theme::OVERLAY));
+    lines.push((String::from(tr(Msg::InstallUsage)), theme::overlay()));
     CommandOutput::Multiple(lines)
 }
 
 fn read_image(vfs: &VfsManager, boot_info: &BootInfo) -> Result<Vec<u8>, InstallError> {
     let id = vfs.boot_drive_id().ok_or(InstallError::NoBoot)?;
-    let drive = vfs
-        .drives()
+    let drives = vfs.drives();
+    let drive = drives
         .iter()
         .find(|drive| drive.id() == id)
         .ok_or(InstallError::NoBoot)?
@@ -166,29 +167,29 @@ fn dry_run(
     boot_info: &BootInfo,
 ) -> CommandOutput {
     let mut lines = vec![
-        (String::from(tr(Msg::InstallDryRunTitle)), theme::MAUVE),
-        (target_line(candidate), theme::TEAL),
+        (String::from(tr(Msg::InstallDryRunTitle)), theme::mauve()),
+        (target_line(candidate), theme::teal()),
         (
             format!("  -> {}", boot_entry::ENTRY_PATH),
-            theme::SUBTEXT,
+            theme::subtext(),
         ),
-        (format!("  {} KiB", image.len() / 1024), theme::SUBTEXT),
+        (format!("  {} KiB", image.len() / 1024), theme::subtext()),
     ];
     match fs.free_bytes(drive) {
         Ok(free) if free < image.len() as u64 => {
-            lines.push((String::from(tr(Msg::ErrNoSpace)), theme::RED));
+            lines.push((String::from(tr(Msg::ErrNoSpace)), theme::red()));
         }
         Ok(free) => lines.push((
             format!("{}{} MiB", tr(Msg::InstallFreePrefix), free / (1024 * 1024)),
-            theme::SUBTEXT,
+            theme::subtext(),
         )),
-        Err(err) => lines.push((String::from(err_text(err)), theme::RED)),
+        Err(err) => lines.push((String::from(err_text(err)), theme::red())),
     }
     if boot_info.runtime.is_none() {
-        lines.push((String::from(tr(Msg::InstallEntryFailed)), theme::RED));
+        lines.push((String::from(tr(Msg::InstallEntryFailed)), theme::red()));
     }
     if boot_info.secure_boot == Some(true) {
-        lines.push((String::from(tr(Msg::InstallSecureBoot)), theme::RED));
+        lines.push((String::from(tr(Msg::InstallSecureBoot)), theme::red()));
     }
     CommandOutput::Multiple(lines)
 }
@@ -208,18 +209,18 @@ fn install(
         _ => return error(tr(Msg::InstallVerifyFailed)),
     }
     let mut lines = vec![
-        (String::from(tr(Msg::InstallDone)), theme::GREEN),
-        (target_line(candidate), theme::TEAL),
+        (String::from(tr(Msg::InstallDone)), theme::green()),
+        (target_line(candidate), theme::teal()),
     ];
     match boot_info
         .runtime
         .and_then(|runtime| boot_entry::write(runtime, &candidate.partition))
     {
-        Some(index) => lines.push((format!("  Boot{:04X}", index), theme::SUBTEXT)),
-        None => lines.push((String::from(tr(Msg::InstallEntryFailed)), theme::RED)),
+        Some(index) => lines.push((format!("  Boot{:04X}", index), theme::subtext())),
+        None => lines.push((String::from(tr(Msg::InstallEntryFailed)), theme::red())),
     }
     if boot_info.secure_boot == Some(true) {
-        lines.push((String::from(tr(Msg::InstallSecureBoot)), theme::RED));
+        lines.push((String::from(tr(Msg::InstallSecureBoot)), theme::red()));
     }
     CommandOutput::Multiple(lines)
 }
@@ -239,7 +240,8 @@ pub fn run(
     let Some(candidate) = target::find(vfs, id) else {
         return missing_target(vfs, id);
     };
-    let Some(drive) = vfs.drives().get(candidate.drive_index) else {
+    let drives = vfs.drives();
+    let Some(drive) = drives.get(candidate.drive_index) else {
         return error(tr(Msg::InstallNoPartition));
     };
     let drive = drive.as_ref();
@@ -276,7 +278,8 @@ pub fn uninstall(
     let Some(candidate) = target::find(vfs, id) else {
         return missing_target(vfs, id);
     };
-    let Some(drive) = vfs.drives().get(candidate.drive_index) else {
+    let drives = vfs.drives();
+    let Some(drive) = drives.get(candidate.drive_index) else {
         return error(tr(Msg::InstallNoPartition));
     };
     let drive = drive.as_ref();
@@ -304,14 +307,14 @@ pub fn uninstall(
         return error(tr(Msg::UninstallNotFound));
     }
     let mut lines = vec![
-        (String::from(tr(Msg::UninstallDone)), theme::GREEN),
-        (target_line(&candidate), theme::TEAL),
+        (String::from(tr(Msg::UninstallDone)), theme::green()),
+        (target_line(&candidate), theme::teal()),
     ];
     if entries_removed > 0 {
-        lines.push((format!("  Boot#### x{}", entries_removed), theme::SUBTEXT));
+        lines.push((format!("  Boot#### x{}", entries_removed), theme::subtext()));
     }
     if boot_info.runtime.is_none() {
-        lines.push((String::from(tr(Msg::UninstallEntryLeft)), theme::RED));
+        lines.push((String::from(tr(Msg::UninstallEntryLeft)), theme::red()));
     }
     CommandOutput::Multiple(lines)
 }

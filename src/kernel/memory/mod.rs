@@ -1,14 +1,19 @@
 pub mod frame;
 pub mod heap;
+pub mod paging;
+pub mod regions;
 
-pub use frame::{FrameAllocator, PhysicalMemoryRegion};
+pub use frame::{memory_events, FrameAllocator, PhysicalMemoryRegion};
 pub use heap::{HeapSnapshot, LockedHeap, HEAP_CLASSES};
 
 use crate::kernel::interrupts::exceptions;
+use crate::kernel::utils::bootlog;
 use crate::kernel::utils::serial;
+use alloc::format;
 use crate::kernel::utils::sync::SpinMutex;
 use crate::kernel::utils::text::StackText;
 use core::fmt::Write;
+use uefi::table::boot::MemoryMap;
 
 #[global_allocator]
 pub static ALLOCATOR: LockedHeap = LockedHeap::empty();
@@ -18,19 +23,61 @@ pub static FRAME_ALLOCATOR: SpinMutex<FrameAllocator> = SpinMutex::new(FrameAllo
 pub const KERNEL_HEAP_PAGES: usize = 1024;
 pub const KERNEL_HEAP_SIZE: usize = KERNEL_HEAP_PAGES * 4096;
 
-pub fn init_memory(regions: &[PhysicalMemoryRegion]) -> Result<(), &'static str> {
-    let mut frame_alloc = FRAME_ALLOCATOR.lock();
-    frame_alloc.init(regions);
-
-    let heap_start = frame_alloc
-        .allocate_contiguous_frames(KERNEL_HEAP_PAGES)
-        .ok_or("Не вдалося виділити неперервний блок RAM під пул динамічної пам'яті ядра (4 MiB)")?;
+pub fn init_memory(memory_map: &MemoryMap) -> Result<(), &'static str> {
+    let heap = regions::heap(memory_map, KERNEL_HEAP_PAGES).ok_or(
+        "Не вдалося виділити неперервний блок RAM під пул динамічної пам'яті ядра (4 MiB)",
+    )?;
 
     unsafe {
-        ALLOCATOR.init(heap_start, KERNEL_HEAP_SIZE);
+        ALLOCATOR.init(heap.start as *mut u8, KERNEL_HEAP_SIZE);
     }
+    bootlog::log(&format!(
+        "MEM: heap {:#x}..{:#x}\n",
+        heap.start,
+        heap.end()
+    ));
+
+    let conventional = regions::conventional(memory_map, &heap);
+    let low_page = regions::trampoline_page(memory_map, &heap);
+    if low_page.is_none() {
+        bootlog::log("MEM: no free page below 1 MiB for the AP trampoline\n");
+        for desc in memory_map.entries() {
+            let end = desc
+                .phys_start
+                .saturating_add(desc.page_count.saturating_mul(4096));
+            if desc.phys_start < 0x10_0000 && end > desc.phys_start {
+                bootlog::log(&format!(
+                    "MEM: low {:#x}..{:#x} type {:?}\n",
+                    desc.phys_start, end, desc.ty
+                ));
+            }
+        }
+    }
+    let mut frame_alloc = FRAME_ALLOCATOR.lock();
+    frame_alloc.init(&conventional, low_page);
+    verify_frame_reuse(&mut frame_alloc)?;
 
     Ok(())
+}
+
+fn verify_frame_reuse(allocator: &mut FrameAllocator) -> Result<(), &'static str> {
+    let first = allocator
+        .allocate_zeroed_frame()
+        .ok_or("Не вдалося перевірити звільнення кадрів: немає вільної RAM")?;
+    let second = allocator
+        .allocate_zeroed_frame()
+        .ok_or("Не вдалося перевірити звільнення кадрів: немає вільної RAM")?;
+    if !allocator.deallocate_frame(first) || !allocator.deallocate_frame(second) {
+        return Err("Не вдалося повернути кадри в список вільних");
+    }
+    let reused_second = allocator.allocate_frame() == Some(second);
+    let reused_first = allocator.allocate_frame() == Some(first);
+    let freed = allocator.deallocate_frame(second) && allocator.deallocate_frame(first);
+    if reused_second && reused_first && freed {
+        Ok(())
+    } else {
+        Err("Список вільних кадрів не повертає кадри у зворотному порядку")
+    }
 }
 
 pub fn heap_stats() -> HeapSnapshot {

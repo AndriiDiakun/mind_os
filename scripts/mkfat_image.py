@@ -1,6 +1,8 @@
 import struct
 from datetime import datetime
 
+from scripts.config import USER_PROGRAMS
+
 SECTOR = 512
 SECTORS_PER_CLUSTER = 1
 CLUSTER_BYTES = SECTOR * SECTORS_PER_CLUSTER
@@ -247,10 +249,10 @@ def demo_files(config, extra=()) -> list[tuple[str, bytes]]:
         "This English line verifies Latin rendering inside an LFN file.\n"
     ).encode("utf-8-sig")
     readme = "Вітаємо у файловій системі Mind OS!\nПряме читання секторів ATA PIO та FAT працює успішно.\n".encode("utf-8")
-    cfg = "OS=mind_os\nVERSION=0.1.0\nARCH=x86_64\nMODE=Ring0\nVFS=FAT32\n".encode("ascii")
+    cfg = "OS=mind_os\nVERSION=1.0.0\nARCH=x86_64\nMODE=Ring3\nVFS=FAT32\n".encode("ascii")
     fragmented_line = b"fragmented chain: mind_os follows FAT links across gaps\n"
     fragmented = fragmented_line * (4_000_000 // len(fragmented_line))
-    return [
+    files = [
         ("EFI/BOOT/BOOTX64.EFI", efi_bytes),
         ("README.TXT", readme),
         ("SYSTEM.CFG", cfg),
@@ -259,7 +261,12 @@ def demo_files(config, extra=()) -> list[tuple[str, bytes]]:
         ("Протокол запуску ядра.txt", ukr),
         ("My Long File Name.txt", lfn),
         ("FRAGMENTED.BIN", fragmented),
-    ] + list(extra)
+    ]
+    for name, attribute in USER_PROGRAMS:
+        program = getattr(config, attribute)
+        if program.is_file():
+            files.append((name, program.read_bytes()))
+    return files + list(extra)
 
 
 def build_tree(config, extra=(), base=None) -> Node:

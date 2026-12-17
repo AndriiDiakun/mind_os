@@ -9,6 +9,8 @@ pub enum Key {
     Right,
     Home,
     End,
+    PageUp,
+    PageDown,
     Delete,
     Escape,
     Tab,
@@ -16,6 +18,52 @@ pub enum Key {
     Layout,
     Copy,
     Paste,
+    F11,
+}
+
+pub struct EncodedKey {
+    bytes: [u8; 8],
+    len: usize,
+}
+
+impl EncodedKey {
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
+}
+
+impl Key {
+    pub fn encode(self) -> Option<EncodedKey> {
+        let mut bytes = [0u8; 8];
+        let source: &[u8] = match self {
+            Self::Char(character) => {
+                let mut buffer = [0u8; 4];
+                let text = character.encode_utf8(&mut buffer);
+                bytes[..text.len()].copy_from_slice(text.as_bytes());
+                return Some(EncodedKey {
+                    bytes,
+                    len: text.len(),
+                });
+            }
+            Self::Backspace => &[0x7F],
+            Self::Enter => b"\n",
+            Self::Up => b"\x1b[A",
+            Self::Down => b"\x1b[B",
+            Self::Right => b"\x1b[C",
+            Self::Left => b"\x1b[D",
+            Self::Home => b"\x1b[H",
+            Self::End => b"\x1b[F",
+            Self::PageUp => b"\x1b[5~",
+            Self::PageDown => b"\x1b[6~",
+            Self::Delete => b"\x1b[3~",
+            Self::Escape => b"\x1b",
+            Self::Tab => b"\t",
+            Self::Save | Self::Layout | Self::Copy | Self::Paste | Self::F11 => return None,
+        };
+        let len = source.len();
+        bytes[..len].copy_from_slice(source);
+        Some(EncodedKey { bytes, len })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -146,5 +194,33 @@ mod tests {
     fn numpad_enter_ignores_num_lock() {
         assert!(matches!(numpad_key(Numpad::Enter, true), Some(Key::Enter)));
         assert!(matches!(numpad_key(Numpad::Enter, false), Some(Key::Enter)));
+    }
+
+    #[test]
+    fn encodes_text_and_control_keys() {
+        assert_eq!(Key::Char('a').encode().unwrap().as_bytes(), b"a");
+        assert_eq!(Key::Char('Я').encode().unwrap().as_bytes(), "Я".as_bytes());
+        assert_eq!(Key::Enter.encode().unwrap().as_bytes(), b"\n");
+        assert_eq!(Key::Backspace.encode().unwrap().as_bytes(), b"\x7f");
+        assert_eq!(Key::Tab.encode().unwrap().as_bytes(), b"\t");
+        assert_eq!(Key::Escape.encode().unwrap().as_bytes(), b"\x1b");
+    }
+
+    #[test]
+    fn encodes_navigation_as_ansi_sequences() {
+        assert_eq!(Key::Up.encode().unwrap().as_bytes(), b"\x1b[A");
+        assert_eq!(Key::Down.encode().unwrap().as_bytes(), b"\x1b[B");
+        assert_eq!(Key::Right.encode().unwrap().as_bytes(), b"\x1b[C");
+        assert_eq!(Key::Left.encode().unwrap().as_bytes(), b"\x1b[D");
+        assert_eq!(Key::Home.encode().unwrap().as_bytes(), b"\x1b[H");
+        assert_eq!(Key::End.encode().unwrap().as_bytes(), b"\x1b[F");
+        assert_eq!(Key::Delete.encode().unwrap().as_bytes(), b"\x1b[3~");
+    }
+
+    #[test]
+    fn hides_non_text_keys() {
+        for key in [Key::Save, Key::Layout, Key::Copy, Key::Paste, Key::F11] {
+            assert!(key.encode().is_none());
+        }
     }
 }

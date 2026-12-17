@@ -126,10 +126,6 @@ impl FatReader {
 }
 
 impl FileReader for FatReader {
-    fn name(&self) -> &str {
-        &self.file.name
-    }
-
     fn size(&self) -> u64 {
         self.file.size as u64
     }

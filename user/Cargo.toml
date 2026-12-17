@@ -1,0 +1,40 @@
+[package]
+name = "mindos-user"
+version = "1.0.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+mindos-common = { path = "../common" }
+mindlm-core = { path = "../vendor/mindlm-core", default-features = false, features = ["simd"] }
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "hello"
+path = "src/bin/hello.rs"
+
+[[bin]]
+name = "session"
+path = "src/bin/session.rs"
+
+[[bin]]
+name = "init"
+path = "src/bin/init.rs"
+
+[[bin]]
+name = "shell"
+path = "src/bin/shell.rs"
+
+[[bin]]
+name = "chat"
+path = "src/bin/chat.rs"
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = false

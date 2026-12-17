@@ -2,7 +2,15 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const RERUN_EXTRA: [&str; 2] = ["build.rs", "Cargo.toml"];
+#[path = "build_support/user_image.rs"]
+mod user_image;
+
+const RERUN_EXTRA: [&str; 4] = [
+    "build.rs",
+    "Cargo.toml",
+    "build_support/user_image.rs",
+    "user",
+];
 
 fn git_bytes(args: &[&str]) -> Option<Vec<u8>> {
     let output = Command::new("git").args(args).output().ok()?;
@@ -61,7 +69,72 @@ fn utc_timestamp() -> String {
     )
 }
 
+fn build_user_programs(out_dir: &str) {
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").expect("cargo provides CARGO_MANIFEST_DIR");
+    let user_dir = Path::new(&manifest_dir).join("user");
+    let target_dir = Path::new(&manifest_dir).join("target").join("user");
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| String::from("cargo"));
+    let mut command = Command::new(cargo);
+    command
+        .current_dir(&user_dir)
+        .arg("build")
+        .arg("--release")
+        .arg("--offline")
+        .arg("--manifest-path")
+        .arg("Cargo.toml")
+        .arg("--target-dir")
+        .arg(&target_dir);
+    for name in [
+        "RUSTFLAGS",
+        "CARGO_ENCODED_RUSTFLAGS",
+        "CARGO_BUILD_TARGET",
+        "CARGO_TARGET_DIR",
+        "CARGO_MAKEFLAGS",
+        "MAKEFLAGS",
+    ] {
+        command.env_remove(name);
+    }
+    let output = command.output().expect("run cargo for user programs");
+    if !output.status.success() {
+        panic!(
+            "user program build failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    for name in ["hello", "session", "init", "shell", "chat"] {
+        let source = target_dir
+            .join("x86_64-mindos-none")
+            .join("release")
+            .join(name);
+        let destination = Path::new(out_dir).join(format!("{name}.elf"));
+        std::fs::copy(&source, &destination)
+            .unwrap_or_else(|error| panic!("copy {name}.elf: {error}"));
+        let packaged = Path::new(&manifest_dir).join("target").join(format!("{name}.elf"));
+        std::fs::copy(&source, &packaged)
+            .unwrap_or_else(|error| panic!("copy packaged {name}.elf: {error}"));
+    }
+}
+
 fn main() {
+    println!("cargo:rerun-if-env-changed=MINDOS_USER_PROGRAM");
+    let image = user_image::smoke_elf();
+    let fault_image = user_image::fault_elf();
+    let out_dir = std::env::var("OUT_DIR").expect("cargo provides OUT_DIR");
+    build_user_programs(&out_dir);
+    let user_elf = Path::new(&out_dir).join("smoke.elf");
+    std::fs::write(&user_elf, &image).expect("write smoke.elf");
+    let fault_elf = Path::new(&out_dir).join("fault.elf");
+    std::fs::write(&fault_elf, &fault_image).expect("write fault.elf");
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").expect("cargo provides CARGO_MANIFEST_DIR");
+    let packaged = Path::new(&manifest_dir).join("target").join("smoke.elf");
+    if let Some(parent) = packaged.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(&packaged, &image).expect("write target/smoke.elf");
+    let packaged_fault = Path::new(&manifest_dir).join("target").join("fault.elf");
+    std::fs::write(&packaged_fault, &fault_image).expect("write target/fault.elf");
+
     let hash = git_text(&["rev-parse", "--short=7", "HEAD"]).unwrap_or_else(|| String::from("unknown"));
     let dirty = git_text(&["status", "--porcelain"])
         .map(|status| !status.is_empty())

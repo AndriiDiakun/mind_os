@@ -1,0 +1,10 @@
+[package]
+name = "mindos-common"
+version = "1.0.0"
+edition = "2021"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+mindlm-core = { path = "../vendor/mindlm-core", default-features = false }

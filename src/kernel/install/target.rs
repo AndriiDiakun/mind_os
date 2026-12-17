@@ -1,7 +1,10 @@
 use alloc::vec::Vec;
-use crate::kernel::drivers::block::BlockDevice;
+use crate::kernel::drivers::block::{BlockDevice, BudgetDevice};
 use crate::kernel::fs::partition::{scan_partitions, PartitionInfo, PartitionKind};
 use crate::kernel::fs::VfsManager;
+
+const INSTALL_PROBE_MS: u64 = 2_000;
+const INSTALL_ACCESS_LIMIT: u32 = 512;
 
 #[derive(Clone, Copy)]
 pub struct Candidate {
@@ -11,7 +14,8 @@ pub struct Candidate {
 }
 
 fn best_partition(drive: &dyn BlockDevice) -> Option<PartitionInfo> {
-    scan_partitions(drive)
+    let budget = BudgetDevice::new(drive, INSTALL_PROBE_MS).limited(INSTALL_ACCESS_LIMIT);
+    scan_partitions(&budget)
         .into_iter()
         .filter(|part| part.is_fat() && part.start_lba > 0)
         .min_by_key(|part| match part.kind {
@@ -40,8 +44,9 @@ pub fn candidates(vfs: &VfsManager) -> Vec<Candidate> {
 }
 
 pub fn find(vfs: &VfsManager, drive_id: u8) -> Option<Candidate> {
-    let index = vfs.drives().iter().position(|drive| drive.id() == drive_id)?;
-    let drive = vfs.drives().get(index)?;
+    let drives = vfs.drives();
+    let index = drives.iter().position(|drive| drive.id() == drive_id)?;
+    let drive = drives.get(index)?;
     if !drive.is_online() {
         return None;
     }
@@ -54,16 +59,18 @@ pub fn find(vfs: &VfsManager, drive_id: u8) -> Option<Candidate> {
 }
 
 fn has_whole_disk_fat(drive: &dyn BlockDevice) -> bool {
-    scan_partitions(drive)
+    let budget = BudgetDevice::new(drive, INSTALL_PROBE_MS).limited(INSTALL_ACCESS_LIMIT);
+    scan_partitions(&budget)
         .into_iter()
         .any(|part| part.start_lba == 0 && part.is_fat())
 }
 
 pub fn whole_disk(vfs: &VfsManager, drive_id: u8) -> bool {
-    let Some(index) = vfs.drives().iter().position(|drive| drive.id() == drive_id) else {
+    let drives = vfs.drives();
+    let Some(index) = drives.iter().position(|drive| drive.id() == drive_id) else {
         return false;
     };
-    let Some(drive) = vfs.drives().get(index) else {
+    let Some(drive) = drives.get(index) else {
         return false;
     };
     drive.is_online() && has_whole_disk_fat(drive.as_ref())

@@ -2,7 +2,7 @@ from pathlib import Path
 
 from tests.rust_unit import ROOT, run_rust_unit_tests
 
-SOURCE = ROOT / "src" / "kernel" / "utils" / "i18n.rs"
+SOURCE = ROOT / "common" / "src" / "i18n.rs"
 
 
 def test_i18n_unit_tests() -> None:

@@ -1,38 +1,41 @@
-use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use embedded_graphics::pixelcolor::Rgb888;
-use crate::kernel::drivers::block::SECTOR_SIZE;
+use mindos_common::command::{self, Command, Target};
+use mindos_common::format::{format_uptime_into, UptimeUnits};
+use mindos_common::style::Style;
+use mindos_common::theme::ThemeKind;
+use crate::kernel::drivers::block::{BlockDevice, SECTOR_SIZE};
 use crate::kernel::drivers::cpu::CpuInfo;
 use crate::kernel::drivers::keymap::{self, KeyboardLayout};
 use crate::kernel::drivers::usb;
-use crate::kernel::fs::entry::FsEntry;
-use crate::kernel::fs::volume::FileReader;
-use crate::kernel::fs::{err_text, parse_drive_id, partition, FsError, VfsManager};
+use crate::kernel::fs::{err_text, parse_drive_id, FsError, VfsManager};
 use crate::kernel::install;
-use crate::kernel::memory::{class_bytes, heap_stats, KERNEL_HEAP_SIZE, HEAP_CLASSES};
+use crate::kernel::lm::{self, report, LmError};
+use crate::kernel::memory::KERNEL_HEAP_SIZE;
+use crate::kernel::memory::paging::{self, report as paging_report};
+use crate::kernel::services::console;
+use crate::kernel::sysinfo;
 use crate::kernel::utils::bootlog;
 use crate::kernel::utils::buildinfo;
 use crate::kernel::utils::cmos;
-use crate::kernel::utils::i18n::{plural, set_lang, tr, Lang, Msg};
-use crate::kernel::utils::math::{format_size, format_u32};
+use crate::kernel::utils::i18n::{current_lang, set_lang, tr, Lang, Msg};
 use crate::kernel::utils::reboot;
 use crate::kernel::utils::serial;
 use crate::kernel::utils::timer;
 use crate::kernel::BootInfo;
-use super::{storage_view, theme};
 use super::editor::EDITOR_MAX_BYTES;
+use super::{listing, theme};
 
 pub enum CommandOutput {
     Single(String, Rgb888),
     Multiple(Vec<(String, Rgb888)>),
-    DirListing { title: String, entries: Vec<FsEntry> },
     Clear,
-    StartPager { reader: Box<dyn FileReader> },
     StartLogPager { lines: Vec<String> },
     StartEditor { path: String, content: Vec<u8> },
+    StartUser,
 }
 
 fn single(text: &'static str, color: Rgb888) -> CommandOutput {
@@ -40,41 +43,126 @@ fn single(text: &'static str, color: Rgb888) -> CommandOutput {
 }
 
 fn error(text: &'static str) -> CommandOutput {
-    CommandOutput::Single(String::from(text), theme::RED)
+    CommandOutput::Single(String::from(text), theme::red())
 }
 
-fn drive_error(vfs: &VfsManager, id: u8, number: Option<u32>, err: FsError) -> CommandOutput {
-    let message = match err {
-        FsError::Encrypted => tr(Msg::ErrEncrypted),
-        FsError::PartitionNotFound => tr(Msg::PartitionNotFound),
-        FsError::UnsupportedFs if number.is_some() => tr(Msg::UnreadablePartition),
-        FsError::UnsupportedFs => tr(Msg::NoDataPartition),
-        _ => return error(err_text(err)),
+const PATH_LIMIT: usize = 48;
+const CAT_LIMIT: u64 = EDITOR_MAX_BYTES as u64;
+
+fn clamp_path(path: &str, max: usize) -> String {
+    let chars: Vec<char> = path.chars().collect();
+    if chars.len() <= max {
+        return String::from(path);
+    }
+    let keep = max.saturating_sub(3) / 2;
+    let mut out: String = chars[..keep].iter().collect();
+    out.push_str("...");
+    out.extend(chars[chars.len() - keep..].iter());
+    out
+}
+
+fn styled(lines: Vec<(String, Style)>) -> CommandOutput {
+    CommandOutput::Multiple(
+        lines
+            .into_iter()
+            .map(|(text, style)| (text, theme::style_color(style)))
+            .collect(),
+    )
+}
+
+fn list_command(vfs: &VfsManager, target: Option<&str>) -> CommandOutput {
+    let listing = match target {
+        Some(path) => vfs.list_dir_at(path),
+        None => vfs.list_dir_at("."),
     };
-    let Some(drive) = vfs.drives().iter().find(|drive| drive.id() == id) else {
-        return error(err_text(err));
+    let (path, entries) = match listing {
+        Ok(listing) => listing,
+        Err(err) => return error(err_text(err)),
     };
-    let parts = partition::scan_partitions(drive.as_ref());
-    let mut list = Vec::new();
-    let mut header = String::from(message);
-    if err == FsError::PartitionNotFound {
-        header.push((b'A' + (id % 26)) as char);
+    let mut title = String::from(tr(Msg::DirTitlePrefix));
+    title.push_str(&clamp_path(&path, PATH_LIMIT));
+    let mut output = vec![(title, theme::mauve())];
+    if entries.is_empty() {
+        output.push((String::from(tr(Msg::EmptyDir)), theme::overlay()));
+        return CommandOutput::Multiple(output);
     }
-    list.push((header, theme::RED));
-    if parts.is_empty() {
-        list.push(storage_view::no_table_line());
-        return CommandOutput::Multiple(list);
+    let items: Vec<listing::Item> = entries
+        .iter()
+        .map(|entry| listing::Item {
+            name: &entry.name,
+            is_dir: entry.is_dir,
+            size: entry.size,
+        })
+        .collect();
+    output.extend(listing::layout(&items, console::columns()).into_iter().map(
+        |(text, kind)| match kind {
+            listing::RowKind::Dir => (text, theme::teal()),
+            listing::RowKind::File => (text, theme::text()),
+        },
+    ));
+    CommandOutput::Multiple(output)
+}
+
+fn cat_command(vfs: &VfsManager, target: &str) -> CommandOutput {
+    let data = match vfs.read_file(target, CAT_LIMIT) {
+        Ok(data) => data,
+        Err(err) => return error(err_text(err)),
+    };
+    let mut heading = String::from(tr(Msg::CatHeaderPrefix));
+    heading.push_str(&clamp_path(target, PATH_LIMIT));
+    let mut output = vec![(heading, theme::mauve())];
+    if data.is_empty() {
+        output.push((String::from(tr(Msg::EmptyFile)), theme::overlay()));
+        return CommandOutput::Multiple(output);
     }
-    list.extend(storage_view::partition_lines(drive.as_ref(), &parts, None));
-    if number.is_none() {
-        let mut hint = String::from(tr(Msg::ChoosePartitionHint));
-        hint.push((b'A' + (id % 26)) as char);
-        hint.push_str(" <");
-        hint.push_str(tr(Msg::PartitionNumber));
-        hint.push('>');
-        list.push((hint, theme::TEAL));
+    let text = String::from_utf8_lossy(&data);
+    output.extend(text.lines().map(|line| (String::from(line), theme::text())));
+    CommandOutput::Multiple(output)
+}
+
+fn split_write_args(rest: &str) -> Option<(String, String)> {
+    let rest = rest.trim_start();
+    let (name, body) = if let Some(after_quote) = rest.strip_prefix('"') {
+        let end = after_quote.find('"')?;
+        (
+            String::from(&after_quote[..end]),
+            String::from(after_quote[end + 1..].trim()),
+        )
+    } else {
+        let split = rest.find(char::is_whitespace)?;
+        (String::from(&rest[..split]), String::from(rest[split..].trim()))
+    };
+    if name.is_empty() {
+        return None;
     }
-    CommandOutput::Multiple(list)
+    let body = body
+        .strip_prefix('"')
+        .and_then(|value| value.strip_suffix('"'))
+        .unwrap_or(&body);
+    Some((name, String::from(body)))
+}
+
+fn write_command(vfs: &VfsManager, rest: &str) -> CommandOutput {
+    if rest.is_empty() {
+        return error(tr(Msg::UsageWrite));
+    }
+    let (target, body) = match split_write_args(rest) {
+        Some(parts) => parts,
+        None => (quoted_arg(&[rest]), String::new()),
+    };
+    if body.is_empty() {
+        return open_editor(vfs, target);
+    }
+    let mut data = body;
+    data.push('\n');
+    match vfs.write_file(&target, data.as_bytes()) {
+        Ok(()) => {
+            let mut msg = String::from(tr(Msg::WriteOkPrefix));
+            msg.push_str(&clamp_path(&target, PATH_LIMIT));
+            CommandOutput::Single(msg, theme::green())
+        }
+        Err(err) => error(err_text(err)),
+    }
 }
 
 fn bench(vfs: &VfsManager, arg: Option<&str>) -> CommandOutput {
@@ -126,7 +214,7 @@ fn bench(vfs: &VfsManager, arg: Option<&str>) -> CommandOutput {
     text.push_str(tr(Msg::BenchMillis));
     text.push_str(&format!("{}.{}", tenths / 10, tenths % 10));
     text.push_str(tr(Msg::BenchSpeed));
-    CommandOutput::Single(text, theme::GREEN)
+    CommandOutput::Single(text, theme::green())
 }
 
 fn quoted_arg(args: &[&str]) -> String {
@@ -138,23 +226,53 @@ fn quoted_arg(args: &[&str]) -> String {
     String::from(trimmed)
 }
 
-fn split_write_args(rest: &str) -> Option<(String, String)> {
-    let rest = rest.trim_start();
-    let (name_part, text_part) = if let Some(after_quote) = rest.strip_prefix('"') {
-        let end = after_quote.find('"')?;
-        (String::from(&after_quote[..end]), String::from(after_quote[end + 1..].trim()))
-    } else {
-        let split = rest.find(char::is_whitespace)?;
-        (String::from(&rest[..split]), String::from(rest[split..].trim()))
+fn gguf_args(parts: &[&str]) -> Option<(String, bool)> {
+    let rest = parts.get(1..)?;
+    let (target, full_scan) = match rest {
+        ["scan"] => return None,
+        ["scan", tail @ ..] => (quoted_arg(tail), true),
+        _ => match rest.split_last() {
+            Some((last, head)) if !head.is_empty() && last.eq_ignore_ascii_case("scan") => {
+                (quoted_arg(head), true)
+            }
+            _ => (quoted_arg(rest), false),
+        },
     };
-    let text = text_part
-        .strip_prefix('"')
-        .and_then(|t| t.strip_suffix('"'))
-        .unwrap_or(&text_part);
-    Some((name_part, String::from(text)))
+    if target.trim().is_empty() {
+        return None;
+    }
+    Some((target, full_scan))
 }
 
-fn read_editor_content(vfs: &mut VfsManager, path: &str) -> Result<Vec<u8>, CommandOutput> {
+fn gguf_command(
+    vfs: &VfsManager,
+    parts: &[&str],
+    progress: &mut dyn FnMut(u64, u64),
+) -> CommandOutput {
+    let Some((target, full_scan)) = gguf_args(parts) else {
+        return error(tr(Msg::UsageGguf));
+    };
+    let lines = if full_scan {
+        lm::scan_with_progress(vfs, &target, progress).map(|scan| report::scan_lines(&scan))
+    } else {
+        lm::describe(vfs, &target).map(|summary| report::summary_lines(&summary))
+    };
+    match lines {
+        Ok(lines) => {
+            let mut output = Vec::with_capacity(lines.len() + 1);
+            output.push((format!("{} {}", tr(Msg::GgufTitle), target), theme::mauve()));
+            output.extend(lines.into_iter().map(|line| (line, theme::subtext())));
+            CommandOutput::Multiple(output)
+        }
+        Err(LmError::Fs(err)) => error(err_text(err)),
+        Err(LmError::Gguf(err)) => {
+            CommandOutput::Single(format!("{} {}", tr(Msg::GgufInvalid), err), theme::red())
+        }
+        Err(LmError::Source) => error(tr(Msg::ErrRead)),
+    }
+}
+
+fn read_editor_content(vfs: &VfsManager, path: &str) -> Result<Vec<u8>, CommandOutput> {
     let mut reader = match vfs.open_file(path) {
         Ok(reader) => reader,
         Err(FsError::NotFound) => return Ok(Vec::new()),
@@ -180,60 +298,23 @@ fn read_editor_content(vfs: &mut VfsManager, path: &str) -> Result<Vec<u8>, Comm
     Ok(data)
 }
 
-fn open_editor(vfs: &mut VfsManager, path: String) -> CommandOutput {
+fn open_editor(vfs: &VfsManager, path: String) -> CommandOutput {
     match read_editor_content(vfs, &path) {
         Ok(content) => CommandOutput::StartEditor { path, content },
         Err(output) => output,
     }
 }
 
-const PATH_LIMIT: usize = 48;
-const LS_GAP: usize = 2;
 const BENCH_MIB_DEFAULT: u32 = 4;
 const BENCH_MIB_MAX: u32 = 256;
 const BENCH_CHUNK: u32 = 256;
-
-fn clamp_path(path: &str, max: usize) -> String {
-    let chars: Vec<char> = path.chars().collect();
-    if chars.len() <= max {
-        return String::from(path);
-    }
-    let keep = max.saturating_sub(3) / 2;
-    let mut out: String = chars[..keep].iter().collect();
-    out.push_str("...");
-    out.extend(chars[chars.len() - keep..].iter());
-    out
-}
-
-fn format_uptime(total_secs: u64) -> String {
-    let days = total_secs / 86400;
-    let hours = (total_secs % 86400) / 3600;
-    let minutes = (total_secs % 3600) / 60;
-    let seconds = total_secs % 60;
-    let mut buf = [0u8; 10];
-    let mut out = String::new();
-    if days > 0 {
-        out.push_str(format_u32(days as u32, &mut buf));
-        out.push_str(tr(Msg::UptimeDays));
-    }
-    if days > 0 || hours > 0 {
-        out.push_str(format_u32(hours as u32, &mut buf));
-        out.push_str(tr(Msg::UptimeHours));
-    }
-    if days > 0 || hours > 0 || minutes > 0 {
-        out.push_str(format_u32(minutes as u32, &mut buf));
-        out.push_str(tr(Msg::UptimeMinutes));
-    }
-    out.push_str(format_u32(seconds as u32, &mut buf));
-    out.push_str(tr(Msg::UptimeSeconds));
-    out
-}
 
 pub fn execute_command(
     input: &str,
     cpu_info: &CpuInfo,
     boot_info: &BootInfo,
-    vfs: &mut VfsManager,
+    vfs: &VfsManager,
+    progress: &mut dyn FnMut(u64, u64),
 ) -> CommandOutput {
     let text = input.trim();
     if text.is_empty() {
@@ -241,102 +322,64 @@ pub fn execute_command(
     }
 
     let parts: Vec<&str> = text.split_whitespace().collect();
-    let cmd = parts[0];
+    let Some(parsed) = Command::parse(parts[0]) else {
+        return error(tr(Msg::UnknownCommand));
+    };
+    if !command::allowed(parsed, Target::Kernel) {
+        return error(tr(Msg::UnknownCommand));
+    }
 
-    if cmd == "help" {
-        const COMMANDS: [(&str, Msg); 27] = [
-            ("drives", Msg::HelpDrives),
-            ("drive <C|0>", Msg::HelpDrive),
-            ("install <drive>", Msg::HelpInstall),
-            ("uninstall <drive>", Msg::HelpUninstall),
-            ("ls / dir", Msg::HelpLs),
-            ("cd <path>", Msg::HelpCd),
-            ("mkdir <path>", Msg::HelpMkdir),
-            ("pwd", Msg::HelpPwd),
-            ("cat / read <file>", Msg::HelpCat),
-            ("lang <en|uk>", Msg::HelpLang),
-            ("keys <eng|uk>", Msg::HelpKeys),
-            ("mem", Msg::HelpMem),
-            ("cpu", Msg::HelpCpu),
-            ("info", Msg::HelpInfo),
-            ("about", Msg::HelpAbout),
-            ("clear", Msg::HelpClear),
-            ("echo <msg>", Msg::HelpEcho),
-            ("reboot", Msg::HelpReboot),
-            ("int3", Msg::HelpInt3),
-            ("uptime", Msg::HelpUptime),
-            ("write <file> [text]", Msg::HelpWrite),
-            ("edit <file>", Msg::HelpEdit),
-            ("rm <file>", Msg::HelpRm),
-            ("log", Msg::HelpLog),
-            ("bench [MiB]", Msg::HelpBench),
-            ("usb", Msg::HelpUsb),
-            ("savelog", Msg::HelpSavelog),
-        ];
-        let width = COMMANDS
-            .iter()
-            .map(|(name, _)| name.chars().count())
-            .max()
-            .unwrap_or(0);
-        let mut list = vec![(String::from(tr(Msg::HelpTitle)), theme::MAUVE)];
-        for (name, msg) in COMMANDS {
-            let mut line = String::from("  ");
-            line.push_str(name);
-            for _ in name.chars().count()..width + LS_GAP {
-                line.push(' ');
+    match parsed {
+        Command::Help => {
+            let mut list = vec![
+                (String::from(tr(Msg::HelpSystemTitle)), theme::lavender()),
+            ];
+            let width = command::usage_width(Target::Kernel) + command::HELP_GAP;
+            for group in command::HELP_GROUPS {
+                let mut started = false;
+                for entry in command::help_entries(Target::Kernel) {
+                    if command::group_of(entry.command) != group {
+                        continue;
+                    }
+                    if !started {
+                        started = true;
+                        list.push((String::from(tr(group.title())), theme::green()));
+                        let mut rule = String::from("  ");
+                        for _ in 0..width {
+                            rule.push('-');
+                        }
+                        list.push((rule, theme::subtext()));
+                    }
+                    let mut line = String::from("  ");
+                    line.push_str(entry.usage);
+                    for _ in entry.usage.chars().count()..width {
+                        line.push(' ');
+                    }
+                    line.push_str("- ");
+                    line.push_str(tr(entry.description));
+                    list.push((line, theme::subtext()));
+                }
             }
-            line.push_str("- ");
-            line.push_str(tr(msg));
-            list.push((line, theme::SUBTEXT));
+            CommandOutput::Multiple(list)
         }
-        CommandOutput::Multiple(list)
-    } else if cmd == "write" {
-        let rest = text[5..].trim_start();
-        if rest.is_empty() {
-            return error(tr(Msg::UsageWrite));
-        }
-        let (target, body) = match split_write_args(rest) {
-            Some((target, body)) => (target, body),
-            None => (quoted_arg(&parts[1..]), String::new()),
-        };
-        if body.is_empty() {
-            return open_editor(vfs, target);
-        }
-        let mut data = String::from(body);
-        data.push('\n');
-        match vfs.write_file(&target, data.as_bytes()) {
-            Ok(()) => {
-                let mut msg = String::from(tr(Msg::WriteOkPrefix));
-                msg.push_str(&target);
-                CommandOutput::Single(msg, theme::GREEN)
+        Command::Start => {
+            if parts.len() != 1 {
+                return error(tr(Msg::UsageStart));
             }
-            Err(err) => error(err_text(err)),
+            CommandOutput::StartUser
         }
-    } else if cmd == "edit" {
-        let target = quoted_arg(&parts[1..]);
-        if target.trim().is_empty() {
-            return error(tr(Msg::UsageEdit));
-        }
-        open_editor(vfs, target)
-    } else if cmd == "rm" || cmd == "del" {
-        let target = quoted_arg(&parts[1..]);
-        if target.trim().is_empty() {
-            return error(tr(Msg::UsageRm));
-        }
-        match vfs.delete_file(&target) {
-            Ok(()) => {
-                let mut msg = String::from(tr(Msg::RmOkPrefix));
-                msg.push_str(&target);
-                CommandOutput::Single(msg, theme::GREEN)
+        Command::Edit => {
+            let target = quoted_arg(&parts[1..]);
+            if target.trim().is_empty() {
+                return error(tr(Msg::UsageEdit));
             }
-            Err(err) => error(err_text(err)),
+            open_editor(vfs, target)
         }
-    } else if cmd == "keys" {
-        match parts.get(1).map(|raw| raw.to_ascii_lowercase()) {
+        Command::Keys => match parts.get(1).map(|raw| raw.to_ascii_lowercase()) {
             None => {
                 let mut msg = String::from(tr(Msg::KeysNowPrefix));
                 msg.push_str(keymap::layout().label());
-                CommandOutput::Single(msg, theme::TEAL)
+                CommandOutput::Single(msg, theme::teal())
             }
             Some(name) => {
                 let layout = match name.as_str() {
@@ -347,289 +390,298 @@ pub fn execute_command(
                 keymap::set_layout(layout);
                 let mut msg = String::from(tr(Msg::KeysNowPrefix));
                 msg.push_str(layout.label());
-                CommandOutput::Single(msg, theme::GREEN)
+                CommandOutput::Single(msg, theme::green())
             }
-        }
-    } else if cmd == "lang" {
-        match parts.get(1).copied() {
+        },
+        Command::Lang => match parts.get(1).copied() {
             Some("en") => {
                 set_lang(Lang::En);
-                single(tr(Msg::LangNow), theme::GREEN)
+                single(tr(Msg::LangNow), theme::green())
             }
             Some("uk") => {
                 set_lang(Lang::Uk);
-                single(tr(Msg::LangNow), theme::GREEN)
+                single(tr(Msg::LangNow), theme::green())
             }
             Some(_) => error(tr(Msg::BadLang)),
-            None => single(tr(Msg::LangNow), theme::GREEN),
-        }
-    } else if cmd == "drives" || cmd == "disks" {
-        let online: Vec<_> = vfs
-            .drives()
-            .iter()
-            .filter(|drive| drive.is_online())
-            .collect();
-        if online.is_empty() {
-            return single(tr(Msg::NoDrivesDetected), theme::RED);
-        }
-
-        let mut list = Vec::new();
-        list.push((String::from(tr(Msg::StorageTitle)), theme::MAUVE));
-        let cur_id = vfs.current_drive().map(|drive| drive.id());
-
-        for drive in online {
-            list.push(storage_view::drive_line(
-                drive.id(),
-                drive.model(),
-                drive.size_mb(),
-                cur_id == Some(drive.id()),
-            ));
-            let parts = partition::scan_partitions(drive.as_ref());
-            if parts.is_empty() {
-                list.push(storage_view::no_table_line());
-                continue;
-            }
-            let mounted = vfs.mounted_partition(drive.id()).map(|part| part.number);
-            list.extend(storage_view::partition_lines(drive.as_ref(), &parts, mounted));
-        }
-        CommandOutput::Multiple(list)
-    } else if cmd == "drive" || cmd == "disk" {
-        if parts.len() < 2 || parts.len() > 3 {
-            return error(tr(Msg::UsageDrive));
-        }
-        let Some(id) = parse_drive_id(parts[1]) else {
-            return error(tr(Msg::BadDriveNumber));
-        };
-        let number = match parts.get(2) {
-            Some(raw) => match raw.parse::<u32>() {
-                Ok(number) => Some(number),
-                Err(_) => return error(tr(Msg::BadPartitionNumber)),
-            },
-            None => None,
-        };
-        let switched = match number {
-            Some(number) => vfs.mount_partition(id, number),
-            None => vfs.switch_drive(id),
-        };
-        match switched {
-            Ok(()) => {
-                let mut msg = String::from(tr(Msg::SwitchedPrefix));
-                msg.push((b'A' + (id % 26)) as char);
-                if let Some(part) = vfs.current_partition() {
-                    msg.push_str(tr(Msg::PartitionWord));
-                    let mut num_buf = [0u8; 10];
-                    msg.push_str(format_u32(part.number, &mut num_buf));
-                    msg.push_str(" (");
-                    msg.push_str(storage_view::fs_label(part.fs));
-                    msg.push_str(", ");
-                    msg.push_str(&format_size(part.size_mb() as u64 * 1024 * 1024));
-                    msg.push(')');
+            None => single(tr(Msg::LangNow), theme::green()),
+        },
+        Command::Theme => match parts.get(1).copied() {
+            None => CommandOutput::Single(
+                format!(
+                    "{}{}",
+                    tr(Msg::ThemeNowPrefix),
+                    theme::active_kind().name()
+                ),
+                theme::green(),
+            ),
+            Some(name) => match ThemeKind::parse(name) {
+                Some(kind) => {
+                    theme::set_kind(kind);
+                    CommandOutput::Single(
+                        format!("{}{}", tr(Msg::ThemeNowPrefix), kind.name()),
+                        theme::green(),
+                    )
                 }
-                msg.push('.');
-                CommandOutput::Single(msg, theme::GREEN)
+                None => error(tr(Msg::BadTheme)),
+            },
+        },
+        Command::Drives => styled(sysinfo::drives(vfs)),
+        Command::Drive => {
+            if parts.len() < 2 || parts.len() > 3 {
+                return error(tr(Msg::UsageDrive));
             }
-            Err(err) => drive_error(vfs, id, number, err),
+            let Some(id) = parse_drive_id(parts[1]) else {
+                return error(tr(Msg::BadDriveNumber));
+            };
+            let number = match parts.get(2) {
+                Some(raw) => match raw.parse::<u32>() {
+                    Ok(number) => Some(number),
+                    Err(_) => return error(tr(Msg::BadPartitionNumber)),
+                },
+                None => None,
+            };
+            styled(sysinfo::drive(vfs, id, number))
         }
-    } else if cmd == "pwd" {
-        if vfs.drives().is_empty() {
-            return single(tr(Msg::NoDrivesDetected), theme::RED);
+        Command::Info => {
+            let mut title = String::from(tr(Msg::InfoTitlePrefix));
+            title.push_str(buildinfo::VERSION);
+            let mut build = String::from(tr(Msg::InfoBuildPrefix));
+            build.push_str(buildinfo::STAMP);
+            let mut heap = String::from(tr(Msg::InfoHeapPrefix));
+            heap.push_str(&format!("{}", KERNEL_HEAP_SIZE / (1024 * 1024)));
+            heap.push_str(tr(Msg::InfoHeapSuffix));
+            let list = vec![
+                (title, theme::green()),
+                (build, theme::subtext()),
+                (String::from(tr(Msg::InfoArch)), theme::subtext()),
+                (String::from(tr(Msg::InfoStorage)), theme::subtext()),
+                (heap, theme::subtext()),
+                (String::from(tr(Msg::InfoInput)), theme::subtext()),
+                (String::from(tr(Msg::InfoLicense)), theme::subtext()),
+            ];
+            CommandOutput::Multiple(list)
         }
-        let mut msg = String::from(tr(Msg::CurrentPathPrefix));
-        msg.push_str(&clamp_path(&vfs.current_path(), PATH_LIMIT));
-        CommandOutput::Single(msg, theme::TEAL)
-    } else if cmd == "ls" || cmd == "dir" {
-        let listing = if parts.len() < 2 {
-            vfs.list_dir().map(|entries| (vfs.current_path(), entries))
-        } else {
-            vfs.list_dir_at(&quoted_arg(&parts[1..]))
-        };
-        match listing {
-            Ok((path, entries)) => {
-                let mut title = String::from(tr(Msg::DirTitlePrefix));
-                title.push_str(&clamp_path(&path, PATH_LIMIT));
-                CommandOutput::DirListing { title, entries }
+        Command::About => {
+            let mut list = vec![
+                (String::from(tr(Msg::AboutTagline)), theme::green()),
+                (String::from(tr(Msg::AboutCopyright)), theme::subtext()),
+                (String::from(tr(Msg::AboutLicense)), theme::subtext()),
+                (String::from(tr(Msg::AboutWarranty)), theme::subtext()),
+                (String::from(tr(Msg::AboutLicenseFile)), theme::overlay()),
+            ];
+            let lang = current_lang();
+            list.push((String::from(tr(Msg::AboutThanksHeader)), theme::teal()));
+            for credit in mindos_common::credits::THANKS {
+                let mut line = String::from("  ");
+                line.push_str(credit.name(lang));
+                line.push_str(" - ");
+                line.push_str(credit.role(lang));
+                list.push((line, theme::text()));
             }
-            Err(err) => error(err_text(err)),
+            let mut source = String::from(tr(Msg::AboutSourcePrefix));
+            source.push_str("https://github.com/AndriiDiakun/mind_os");
+            list.push((source, theme::teal()));
+            let mut build = String::from(tr(Msg::AboutBuildPrefix));
+            build.push_str(buildinfo::STAMP);
+            list.push((build, theme::subtext()));
+            CommandOutput::Multiple(list)
         }
-    } else if cmd == "cd" {
-        if parts.len() < 2 {
-            let _ = vfs.change_dir("/");
-            return CommandOutput::Single(vfs.current_path(), theme::TEAL);
+        Command::Cpu => {
+            let (line, style) = sysinfo::cpu_line(cpu_info.brand_str());
+            CommandOutput::Single(line, theme::style_color(style))
         }
-        let target = quoted_arg(&parts[1..]);
-        match vfs.change_dir(&target) {
-            Ok(_) => CommandOutput::Single(clamp_path(&vfs.current_path(), PATH_LIMIT), theme::TEAL),
-            Err(err) => error(err_text(err)),
+        Command::Mem => {
+            let (usable, total) = sysinfo::memory_bytes();
+            styled(sysinfo::memory(usable, total))
         }
-    } else if cmd == "mkdir" || cmd == "md" {
-        if parts.len() < 2 {
-            return error(tr(Msg::UsageMkdir));
+        Command::Ram => {
+            let visible = match parts.get(1).copied() {
+                None | Some("toggle") => console::toggle_ram_visible(),
+                Some("on") => {
+                    console::set_ram_visible(true);
+                    true
+                }
+                Some("off") => {
+                    console::set_ram_visible(false);
+                    false
+                }
+                Some(_) => return error(tr(Msg::UsageRam)),
+            };
+            CommandOutput::Single(
+                String::from(tr(if visible { Msg::RamOn } else { Msg::RamOff })),
+                theme::green(),
+            )
         }
-        let target = quoted_arg(&parts[1..]);
-        match vfs.create_dir(&target) {
-            Ok(path) => {
-                let mut msg = String::from(tr(Msg::MkdirOkPrefix));
-                msg.push_str(&clamp_path(&path, PATH_LIMIT));
-                CommandOutput::Single(msg, theme::GREEN)
+        Command::Paging => {
+            let snapshot = paging::snapshot();
+            let mut list = vec![(String::from(tr(Msg::PagingTitle)), theme::mauve())];
+            list.extend(
+                paging_report::lines(&snapshot)
+                    .into_iter()
+                    .map(|line| (line, theme::subtext())),
+            );
+            CommandOutput::Multiple(list)
+        }
+        Command::Clear => CommandOutput::Clear,
+        Command::Reboot => match parts.get(1).map(|raw| raw.to_ascii_lowercase()) {
+            None => {
+                reboot::request();
+                single(tr(Msg::RebootMsg), theme::red())
             }
-            Err(err) => error(err_text(err)),
-        }
-    } else if cmd == "cat" || cmd == "read" {
-        if parts.len() < 2 {
-            return error(tr(Msg::UsageCat));
-        }
-        let target = quoted_arg(&parts[1..]);
-        match vfs.open_file(&target) {
-            Ok(reader) => CommandOutput::StartPager { reader },
-            Err(err) => error(err_text(err)),
-        }
-    } else if cmd == "info" {
-        let mut title = String::from(tr(Msg::InfoTitlePrefix));
-        title.push_str(buildinfo::VERSION);
-        let mut build = String::from(tr(Msg::InfoBuildPrefix));
-        build.push_str(buildinfo::STAMP);
-        let mut heap = String::from(tr(Msg::InfoHeapPrefix));
-        heap.push_str(&format!("{}", KERNEL_HEAP_SIZE / (1024 * 1024)));
-        heap.push_str(tr(Msg::InfoHeapSuffix));
-        let list = vec![
-            (title, theme::GREEN),
-            (build, theme::SUBTEXT),
-            (String::from(tr(Msg::InfoArch)), theme::SUBTEXT),
-            (String::from(tr(Msg::InfoStorage)), theme::SUBTEXT),
-            (heap, theme::SUBTEXT),
-            (String::from(tr(Msg::InfoInput)), theme::SUBTEXT),
-            (String::from(tr(Msg::InfoLicense)), theme::SUBTEXT),
-        ];
-        CommandOutput::Multiple(list)
-    } else if cmd == "about" {
-        let mut list = vec![
-            (String::from(tr(Msg::AboutTagline)), theme::GREEN),
-            (String::from(tr(Msg::AboutCopyright)), theme::SUBTEXT),
-            (String::from(tr(Msg::AboutLicense)), theme::SUBTEXT),
-            (String::from(tr(Msg::AboutWarranty)), theme::SUBTEXT),
-            (String::from(tr(Msg::AboutLicenseFile)), theme::OVERLAY),
-        ];
-        let mut source = String::from(tr(Msg::AboutSourcePrefix));
-        source.push_str("https://github.com/AndriiDiakun/mind_os");
-        list.push((source, theme::TEAL));
-        let mut build = String::from(tr(Msg::AboutBuildPrefix));
-        build.push_str(buildinfo::STAMP);
-        list.push((build, theme::SUBTEXT));
-        CommandOutput::Multiple(list)
-    } else if cmd == "cpu" {
-        let mut msg = String::from(tr(Msg::CpuPrefix));
-        msg.push_str(cpu_info.brand_str());
-        CommandOutput::Single(msg, theme::GREEN)
-    } else if cmd == "mem" {
-        let usable_mb = (boot_info.usable_memory_bytes / (1024 * 1024)) as u32;
-        let total_mb = (boot_info.total_memory_bytes / (1024 * 1024)) as u32;
-        let snapshot = heap_stats();
-
-        let mut u_buf = [0u8; 10];
-        let mut t_buf = [0u8; 10];
-        let mut ha_buf = [0u8; 10];
-        let mut ht_buf = [0u8; 10];
-        let mut wf_buf = [0u8; 10];
-        let mut wn_buf = [0u8; 10];
-
-        let mut phys_str = String::from(tr(Msg::MemPhysicalPrefix));
-        phys_str.push_str(format_u32(usable_mb, &mut u_buf));
-        phys_str.push_str(tr(Msg::MemFreeOf));
-        phys_str.push_str(format_u32(total_mb, &mut t_buf));
-        phys_str.push_str(tr(Msg::MemTotalSuffix));
-        let mut heap_str = String::from(tr(Msg::MemKernelPrefix));
-        heap_str.push_str(format_u32((snapshot.live_bytes / 1024) as u32, &mut ha_buf));
-        heap_str.push_str(tr(Msg::MemInUseOf));
-        heap_str.push_str(format_u32((snapshot.total_bytes / 1024) as u32, &mut ht_buf));
-        heap_str.push_str(tr(Msg::MemKernelTotalSuffix));
-        let mut walk_str = String::from(tr(Msg::MemHeapWalkPrefix));
-        walk_str.push_str(format_u32((snapshot.walk_free / 1024) as u32, &mut wf_buf));
-        walk_str.push_str(tr(Msg::MemFreeSuffix));
-        walk_str.push_str(format_u32(snapshot.walk_nodes as u32, &mut wn_buf));
-        walk_str.push_str(plural(
-            snapshot.walk_nodes as u32,
-            Msg::MemNodeOne,
-            Msg::MemNodeFew,
-            Msg::MemNodeMany,
-        ));
-        if !snapshot.walk_ok {
-            walk_str.push_str(tr(Msg::MemCycle));
-        }
-        if snapshot.corrupt {
-            walk_str.push_str(tr(Msg::MemCorrupt));
-        }
-
-        let mut list = vec![
-            (phys_str, theme::GREEN),
-            (heap_str, theme::TEAL),
-            (walk_str, theme::SUBTEXT),
-        ];
-        let mut cb_buf = [0u8; 10];
-        let mut ck_buf = [0u8; 10];
-        for index in 0..HEAP_CLASSES {
-            let blocks = snapshot.live_blocks[index];
-            if blocks == 0 {
-                continue;
+            Some(mode) if mode == "recovery" => {
+                reboot::request_recovery();
+                single(tr(Msg::RebootRecoveryMsg), theme::red())
             }
-            let mut line = String::from(tr(Msg::MemUpToPrefix));
-            line.push_str(format_u32(class_bytes(index) as u32, &mut cb_buf));
-            line.push_str(tr(Msg::MemBytesSuffix));
-            line.push_str(format_u32(blocks, &mut ck_buf));
-            line.push_str(plural(blocks, Msg::MemBlockOne, Msg::MemBlockFew, Msg::MemBlockMany));
-            line.push_str(format_u32((snapshot.live_class_bytes[index] / 1024) as u32, &mut cb_buf));
-            line.push_str(tr(Msg::MemKiBSuffix));
-            list.push((line, theme::OVERLAY));
+            Some(_) => error(tr(Msg::UsageReboot)),
+        },
+        Command::Shutdown => {
+            if parts.len() > 1 {
+                return error(tr(Msg::UsageShutdown));
+            }
+            reboot::request_shutdown();
+            single(tr(Msg::ShutdownMsg), theme::red())
         }
-
-        CommandOutput::Multiple(list)
-    } else if cmd == "clear" {
-        CommandOutput::Clear
-    } else if text.starts_with("echo ") {
-        CommandOutput::Single(String::from(&text[5..]), theme::TEXT)
-    } else if cmd == "reboot" {
-        reboot::request();
-        single(tr(Msg::RebootMsg), theme::RED)
-    } else if cmd == "int3" {
-        unsafe {
-            core::arch::asm!("int3", options(nomem, nostack, preserves_flags));
+        Command::Int3 => {
+            unsafe {
+                core::arch::asm!("int3", options(nomem, nostack, preserves_flags));
+            }
+            single(tr(Msg::Int3Ok), theme::green())
         }
-        single(tr(Msg::Int3Ok), theme::GREEN)
-    } else if cmd == "log" {
-        let lines = bootlog::report();
-        if lines.is_empty() {
-            single(tr(Msg::LogEmpty), theme::OVERLAY)
-        } else {
-            CommandOutput::StartLogPager { lines }
+        Command::Log => {
+            let lines = bootlog::report();
+            if lines.is_empty() {
+                single(tr(Msg::LogEmpty), theme::overlay())
+            } else {
+                CommandOutput::StartLogPager { lines }
+            }
         }
-    } else if cmd == "bench" {
-        return bench(vfs, parts.get(1).copied());
-    } else if cmd == "usb" {
-        if parts.get(1).copied() == Some("bench") {
-            return bench(vfs, parts.get(2).copied());
+        Command::Bench => return bench(vfs, parts.get(1).copied()),
+        Command::Gguf => return gguf_command(vfs, &parts, progress),
+        Command::Usb => {
+            if parts.get(1).copied() == Some("bench") {
+                return bench(vfs, parts.get(2).copied());
+            }
+            CommandOutput::StartLogPager {
+                lines: usb::diagnostics::report(vfs),
+            }
         }
-        CommandOutput::StartLogPager {
-            lines: usb::diagnostics::report(vfs),
+        Command::Savelog => match crate::kernel::diagnostics::save_log(vfs) {
+            Ok(()) => single(tr(Msg::BootLogSaved), theme::green()),
+            Err(_) => single(tr(Msg::BootLogFailed), theme::red()),
+        },
+        Command::Uptime => {
+            serial::write_str(&format!(
+                "TRACE uptime ticks={} rtc={}\n",
+                timer::ticks(),
+                cmos::seconds_of_day()
+            ));
+            let units = UptimeUnits {
+                days: tr(Msg::UptimeDays),
+                hours: tr(Msg::UptimeHours),
+                minutes: tr(Msg::UptimeMinutes),
+                seconds: tr(Msg::UptimeSeconds),
+            };
+            let mut buf = [0u8; 64];
+            let mut msg = String::from(tr(Msg::UptimePrefix));
+            msg.push_str(format_uptime_into(
+                timer::uptime_ms() / 1000,
+                &units,
+                &mut buf,
+            ));
+            CommandOutput::Single(msg, theme::teal())
         }
-    } else if cmd == "savelog" {
-        match vfs.write_boot_log(&bootlog::snapshot()) {
-            Ok(()) => single(tr(Msg::BootLogSaved), theme::GREEN),
-            Err(_) => single(tr(Msg::BootLogFailed), theme::RED),
+        Command::Install => {
+            let check = parts.get(2).copied() == Some("check");
+            install::run(vfs, boot_info, parts.get(1).copied(), check)
         }
-    } else if cmd == "uptime" {
-        serial::write_str(&format!(
-            "TRACE uptime ticks={} rtc={}\n",
-            timer::ticks(),
-            cmos::seconds_of_day()
-        ));
-        let mut msg = String::from(tr(Msg::UptimePrefix));
-        msg.push_str(&format_uptime(timer::uptime_ms() / 1000));
-        CommandOutput::Single(msg, theme::TEAL)
-    } else if cmd == "install" {
-        let check = parts.get(2).copied() == Some("check");
-        install::run(vfs, boot_info, parts.get(1).copied(), check)
-    } else if cmd == "uninstall" {
-        install::uninstall(vfs, boot_info, parts.get(1).copied())
-    } else {
-        error(tr(Msg::UnknownCommand))
+        Command::Uninstall => install::uninstall(vfs, boot_info, parts.get(1).copied()),
+        Command::Ls => {
+            let target = if parts.len() < 2 {
+                None
+            } else {
+                Some(quoted_arg(&parts[1..]))
+            };
+            list_command(vfs, target.as_deref())
+        }
+        Command::Cd => {
+            let target = if parts.len() < 2 {
+                String::from("/")
+            } else {
+                quoted_arg(&parts[1..])
+            };
+            match vfs.change_dir(&target) {
+                Ok(()) => CommandOutput::Single(
+                    clamp_path(&vfs.current_path(), PATH_LIMIT),
+                    theme::teal(),
+                ),
+                Err(err) => error(err_text(err)),
+            }
+        }
+        Command::Pwd => {
+            if vfs.drives().is_empty() {
+                return error(tr(Msg::NoDrivesDetected));
+            }
+            let mut msg = String::from(tr(Msg::CurrentPathPrefix));
+            msg.push_str(&clamp_path(&vfs.current_path(), PATH_LIMIT));
+            CommandOutput::Single(msg, theme::teal())
+        }
+        Command::Cat => {
+            if parts.len() < 2 {
+                return error(tr(Msg::UsageCat));
+            }
+            cat_command(vfs, &quoted_arg(&parts[1..]))
+        }
+        Command::Write => write_command(vfs, text[parts[0].len()..].trim_start()),
+        Command::Rm => {
+            if parts.len() < 2 {
+                return error(tr(Msg::UsageRm));
+            }
+            let target = quoted_arg(&parts[1..]);
+            match vfs.delete_file(&target) {
+                Ok(()) => {
+                    let mut msg = String::from(tr(Msg::RmOkPrefix));
+                    msg.push_str(&clamp_path(&target, PATH_LIMIT));
+                    CommandOutput::Single(msg, theme::green())
+                }
+                Err(err) => error(err_text(err)),
+            }
+        }
+        Command::Mkdir => {
+            if parts.len() < 2 {
+                return error(tr(Msg::UsageMkdir));
+            }
+            let target = quoted_arg(&parts[1..]);
+            match vfs.create_dir(&target) {
+                Ok(path) => {
+                    let mut msg = String::from(tr(Msg::MkdirOkPrefix));
+                    msg.push_str(&clamp_path(&path, PATH_LIMIT));
+                    CommandOutput::Single(msg, theme::green())
+                }
+                Err(err) => error(err_text(err)),
+            }
+        }
+        Command::Rmdir => {
+            if parts.len() < 2 {
+                return error(tr(Msg::UsageRmdir));
+            }
+            let target = quoted_arg(&parts[1..]);
+            match vfs.delete_dir(&target) {
+                Ok(()) => {
+                    let mut msg = String::from(tr(Msg::RmdirOkPrefix));
+                    msg.push_str(&clamp_path(&target, PATH_LIMIT));
+                    CommandOutput::Single(msg, theme::green())
+                }
+                Err(err) => error(err_text(err)),
+            }
+        }
+        Command::Echo => {
+            CommandOutput::Single(String::from(text[parts[0].len()..].trim_start()), theme::text())
+        }
+        Command::Exit => error(tr(Msg::UnknownCommand)),
+        Command::Run => error(tr(Msg::UnknownCommand)),
+        Command::Copy => error(tr(Msg::UnknownCommand)),
+        Command::Move => error(tr(Msg::UnknownCommand)),
+        Command::Model => error(tr(Msg::UnknownCommand)),
+        Command::Chat => error(tr(Msg::UnknownCommand)),
     }
 }

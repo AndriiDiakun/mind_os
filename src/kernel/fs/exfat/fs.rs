@@ -5,11 +5,12 @@ use crate::kernel::drivers::block::BlockDevice;
 use crate::kernel::fs::detect::FsKind;
 use crate::kernel::fs::entry::{FsEntry, NodeId};
 use crate::kernel::fs::unicode::utf16_to_string;
-use crate::kernel::fs::volume::{FileReader, FileSystem};
+use crate::kernel::fs::volume::{FileReader, FileSystem, FileWriter};
 use crate::kernel::fs::FsError;
 use super::dir::{self, EntrySet};
 use super::file::ExFatReader;
 use super::write;
+use super::writer::ExFatWriter;
 use super::{ExFat, ROOT_NODE};
 
 fn to_entry(set: &EntrySet, node: NodeId) -> FsEntry {
@@ -85,7 +86,6 @@ impl FileSystem for ExFat {
         Ok(Box::new(ExFatReader::new(
             self.layout,
             node.stream,
-            entry.name.clone(),
         )))
     }
 
@@ -97,6 +97,15 @@ impl FileSystem for ExFat {
         data: &[u8],
     ) -> Result<(), FsError> {
         write::write_file(self, drive, dir, name, data)
+    }
+
+    fn create_writer(
+        &self,
+        drive: &dyn BlockDevice,
+        dir: NodeId,
+        name: &str,
+    ) -> Result<Box<dyn FileWriter>, FsError> {
+        Ok(Box::new(ExFatWriter::create(self, drive, dir, name)?))
     }
 
     fn create_dir(
@@ -115,5 +124,14 @@ impl FileSystem for ExFat {
         name: &str,
     ) -> Result<(), FsError> {
         write::delete_file(self, drive, dir, name)
+    }
+
+    fn delete_dir(
+        &self,
+        drive: &dyn BlockDevice,
+        dir: NodeId,
+        name: &str,
+    ) -> Result<(), FsError> {
+        write::delete_dir(self, drive, dir, name)
     }
 }

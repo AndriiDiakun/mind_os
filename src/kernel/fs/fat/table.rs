@@ -5,6 +5,8 @@ use super::{
     FatFs, FAT16_EOC, FAT16_EOC_MIN, FAT32_EOC, FAT32_EOC_MIN, FAT32_VALUE_MASK, FAT_ENTRY_FREE,
 };
 
+const FAT_UPDATE_BATCH: usize = 512;
+
 impl FatFs {
     pub(crate) fn eoc(&self) -> u32 {
         if self.is_fat32 {
@@ -202,20 +204,19 @@ impl FatFs {
     fn apply_fat_updates(
         &self,
         drive: &dyn BlockDevice,
-        updates: &[(u32, u32)],
+        updates: &mut [(u32, u32)],
     ) -> Result<(), FsError> {
         if updates.is_empty() {
             return Ok(());
         }
-        let mut ordered: Vec<(u32, u32)> = updates.to_vec();
-        ordered.sort_by_key(|&(cluster, _)| self.fat_entry_loc(cluster).0);
+        updates.sort_unstable_by_key(|&(cluster, _)| self.fat_entry_loc(cluster).0);
         let mut buf = [0u8; 512];
         let mut index = 0usize;
-        while index < ordered.len() {
-            let lba = self.fat_entry_loc(ordered[index].0).0;
+        while index < updates.len() {
+            let lba = self.fat_entry_loc(updates[index].0).0;
             drive.read_sector(lba, &mut buf)?;
-            while index < ordered.len() {
-                let (cluster, value) = ordered[index];
+            while index < updates.len() {
+                let (cluster, value) = updates[index];
                 let (entry_lba, offset) = self.fat_entry_loc(cluster);
                 if entry_lba != lba {
                     break;
@@ -259,7 +260,7 @@ impl FatFs {
             updates.push((cluster, self.eoc()));
             previous = Some(cluster);
         }
-        self.apply_fat_updates(drive, &updates)?;
+        self.apply_fat_updates(drive, &mut updates)?;
         if let Some(&last) = clusters.last() {
             self.alloc_hint.set(last + 1);
         }
@@ -274,7 +275,7 @@ impl FatFs {
         if self.read_fat_entry_cached(drive, first, &mut cache)? == FAT_ENTRY_FREE {
             return Ok(());
         }
-        let mut updates: Vec<(u32, u32)> = Vec::new();
+        let mut updates: Vec<(u32, u32)> = Vec::with_capacity(FAT_UPDATE_BATCH);
         let mut cur = first;
         for _ in 0..self.cluster_count {
             if cur < 2 {
@@ -282,12 +283,16 @@ impl FatFs {
             }
             let next = self.read_fat_entry_cached(drive, cur, &mut cache)?;
             updates.push((cur, FAT_ENTRY_FREE));
+            if updates.len() >= FAT_UPDATE_BATCH {
+                self.apply_fat_updates(drive, &mut updates)?;
+                updates.clear();
+            }
             if self.is_eoc(next) || next < 2 {
                 break;
             }
             cur = next;
         }
-        self.apply_fat_updates(drive, &updates)
+        self.apply_fat_updates(drive, &mut updates)
     }
 
     pub(crate) fn cluster_chain(
@@ -296,7 +301,7 @@ impl FatFs {
         first: u32,
         limit: usize,
     ) -> Result<Vec<u32>, FsError> {
-        let mut chain = Vec::with_capacity(limit);
+        let mut chain = Vec::with_capacity(limit.min(4096));
         let mut cache = None;
         let mut cur = first;
         while chain.len() < limit && cur >= 2 {

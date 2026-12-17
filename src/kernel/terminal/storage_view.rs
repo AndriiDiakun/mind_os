@@ -1,13 +1,11 @@
 use alloc::string::String;
 use alloc::vec::Vec;
-use embedded_graphics::pixelcolor::Rgb888;
-use crate::kernel::drivers::block::BlockDevice;
-use crate::kernel::fs::{partition_label, FsKind, PartitionInfo, PartitionKind};
+use mindos_common::style::Style;
+use crate::kernel::fs::{FsKind, PartitionInfo, PartitionKind};
 use crate::kernel::utils::i18n::{tr, Msg};
 use crate::kernel::utils::math::{format_size, format_u32};
-use super::theme;
 
-pub fn drive_line(id: u8, model: &str, size_mb: u32, active: bool) -> (String, Rgb888) {
+pub fn drive_line(id: u8, model: &str, size_mb: u32, active: bool) -> (String, Style) {
     let mut line = String::from("  [");
     line.push((b'A' + (id % 26)) as char);
     line.push_str("] ");
@@ -18,18 +16,19 @@ pub fn drive_line(id: u8, model: &str, size_mb: u32, active: bool) -> (String, R
     if active {
         line.push_str(tr(Msg::ActiveMark));
     }
-    (line, if active { theme::GREEN } else { theme::SUBTEXT })
+    (line, if active { Style::Success } else { Style::Muted })
 }
 
 pub fn partition_lines(
-    drive: &dyn BlockDevice,
     parts: &[PartitionInfo],
+    labels: &[Option<String>],
     mounted: Option<u32>,
-) -> Vec<(String, Rgb888)> {
+) -> Vec<(String, Style)> {
     parts
         .iter()
-        .map(|part| {
-            let label = partition_label(drive, part);
+        .enumerate()
+        .map(|(index, part)| {
+            let label = labels.get(index).and_then(|label| label.clone());
             partition_line(part, mounted == Some(part.number), label.as_deref())
         })
         .collect()
@@ -39,7 +38,7 @@ pub fn partition_line(
     part: &PartitionInfo,
     mounted: bool,
     label: Option<&str>,
-) -> (String, Rgb888) {
+) -> (String, Style) {
     let mut line = String::from("      ");
     if part.number == 0 {
         line.push_str(tr(Msg::PartWholeDisk));
@@ -62,22 +61,34 @@ pub fn partition_line(
     if mounted {
         line.push_str(tr(Msg::MountedShortMark));
     }
-    let color = if mounted {
-        theme::GREEN
+    let style = if mounted {
+        Style::Success
     } else {
         match part.fs {
-            FsKind::BitLocker => theme::LAVENDER,
-            FsKind::Unknown => theme::OVERLAY,
-            _ => theme::SUBTEXT,
+            FsKind::BitLocker => Style::Accent,
+            FsKind::Unknown => Style::Hint,
+            _ => Style::Muted,
         }
     };
-    (line, color)
+    (line, style)
 }
 
-pub fn no_table_line() -> (String, Rgb888) {
+pub fn no_table_line() -> (String, Style) {
     let mut line = String::from("      ");
     line.push_str(tr(Msg::NoPartTable));
-    (line, theme::OVERLAY)
+    (line, Style::Hint)
+}
+
+pub fn stalled_line() -> (String, Style) {
+    let mut line = String::from("      ");
+    line.push_str(tr(Msg::PartNotResponding));
+    (line, Style::Hint)
+}
+
+pub fn retry_line() -> (String, Style) {
+    let mut line = String::from("      ");
+    line.push_str(tr(Msg::RetryDriveHint));
+    (line, Style::Hint)
 }
 
 pub fn kind_label(kind: PartitionKind) -> &'static str {

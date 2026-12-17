@@ -1,0 +1,4 @@
+name: MindLM core
+version: 0.1.0
+notes: crc32 is shared with mindlm-host.
+notes: the simd feature gates every x86 kernel because the UEFI target rejects target_feature(sse/avx/avx2).

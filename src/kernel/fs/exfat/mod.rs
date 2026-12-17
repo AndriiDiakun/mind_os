@@ -1,3 +1,4 @@
+mod clusters;
 mod bitmap;
 mod boot;
 mod dir;
@@ -9,6 +10,7 @@ mod layout;
 mod stream;
 mod upcase;
 mod write;
+mod writer;
 
 use core::cell::RefCell;
 use alloc::format;
@@ -138,6 +140,9 @@ impl ExFat {
                 })
                 .map(|(index, _)| index);
             if let Some(index) = existing {
+                let node = &mut nodes[index];
+                node.stream = stream;
+                node.is_dir = is_dir;
                 return Ok(index as NodeId);
             }
         }
@@ -150,6 +155,24 @@ impl ExFat {
             is_dir,
         });
         Ok((nodes.len() - 1) as NodeId)
+    }
+
+    fn forget_node(&self, pos: EntryPos) {
+        let key = pos.key();
+        if let Some(entry) = self
+            .nodes
+            .borrow_mut()
+            .iter_mut()
+            .skip(1)
+            .find(|node| {
+                node.parent
+                    .as_ref()
+                    .map(|(_, slot)| slot.key() == key)
+                    .unwrap_or(false)
+            })
+        {
+            entry.parent = None;
+        }
     }
 
     fn set_node_stream(&self, node: NodeId, stream: Stream) {

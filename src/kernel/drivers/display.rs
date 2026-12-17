@@ -1,6 +1,7 @@
 use embedded_graphics::geometry::{OriginDimensions, Size};
 use embedded_graphics::pixelcolor::Rgb888;
 use embedded_graphics::prelude::*;
+use mindos_common::palette;
 
 const PIXEL_BYTES: usize = 4;
 const MIN_WORD_PIXEL_BITS: u32 = 24;
@@ -128,6 +129,70 @@ unsafe fn store_pixel(base: *mut u8, offset: usize, word: u32) {
     core::ptr::write_unaligned(base.add(offset) as *mut u32, word);
 }
 
+const CYAN_X: i32 = 840;
+const CYAN_Y: i32 = 220;
+const BLUE_X: i32 = 140;
+const BLUE_Y: i32 = 900;
+const GLOW_R2: u32 = 1 << 18;
+const CYAN_STRENGTH: u32 = 46;
+const BLUE_STRENGTH: u32 = 58;
+const GLOW_TABLE_SIDE: usize = 64;
+
+#[inline(always)]
+fn glow_alpha_shift(distance: u32, limit: u32, strength: u32) -> u32 {
+    if distance >= limit {
+        0
+    } else {
+        ((limit - distance) * strength) >> 18
+    }
+}
+
+const fn mix_const(base: u8, glow: u8, alpha: u32) -> u8 {
+    let value = base as u32 * (255 - alpha) + glow as u32 * alpha;
+    ((value + 127) / 255) as u8
+}
+
+const fn build_glow_table() -> [u32; GLOW_TABLE_SIDE * GLOW_TABLE_SIDE] {
+    let base = palette::BACKGROUND;
+    let mut table = [0u32; GLOW_TABLE_SIDE * GLOW_TABLE_SIDE];
+    let mut cyan = 0usize;
+    while cyan < GLOW_TABLE_SIDE {
+        let mut blue = 0usize;
+        while blue < GLOW_TABLE_SIDE {
+            let mut r = mix_const(base.r, palette::GLOW_CYAN.r, cyan as u32);
+            let mut g = mix_const(base.g, palette::GLOW_CYAN.g, cyan as u32);
+            let mut b = mix_const(base.b, palette::GLOW_CYAN.b, cyan as u32);
+            r = mix_const(r, palette::GLOW_BLUE.r, blue as u32);
+            g = mix_const(g, palette::GLOW_BLUE.g, blue as u32);
+            b = mix_const(b, palette::GLOW_BLUE.b, blue as u32);
+            table[cyan * GLOW_TABLE_SIDE + blue] =
+                (r as u32) | ((g as u32) << 8) | ((b as u32) << 16);
+            blue += 1;
+        }
+        cyan += 1;
+    }
+    table
+}
+
+static GLOW_TABLE: [u32; GLOW_TABLE_SIDE * GLOW_TABLE_SIDE] = build_glow_table();
+
+#[inline(always)]
+fn glow_word(packed: u32, format: KernelPixelFormat) -> u32 {
+    match format {
+        KernelPixelFormat::Rgb => packed,
+        KernelPixelFormat::Bgr => {
+            ((packed & 0x0000_00FF) << 16)
+                | (packed & 0x0000_FF00)
+                | ((packed & 0x00FF_0000) >> 16)
+        }
+        KernelPixelFormat::Masked { red, green, blue } => {
+            red.encode(packed as u8)
+                | green.encode(((packed >> 8) & 0xFF) as u8)
+                | blue.encode(((packed >> 16) & 0xFF) as u8)
+        }
+    }
+}
+
 pub struct KernelDisplay {
     fb: FrameBufferConfig,
     backbuffer: Option<*mut u8>,
@@ -156,6 +221,72 @@ impl KernelDisplay {
                 }
             }
         }
+    }
+
+    pub fn fill_background(&mut self) {
+        self.fill_background_rect(0, 0, self.fb.width, self.fb.height);
+    }
+
+    pub fn fill_background_rect(&mut self, x: usize, y: usize, w: usize, h: usize) {
+        let active = crate::kernel::terminal::theme::active();
+        if !active.gradient {
+            self.fill_rect(x, y, w, h, active.background);
+            return;
+        }
+        let ptr = self.draw_ptr();
+        let stride_bytes = self.fb.stride * PIXEL_BYTES;
+        let max_y = y.saturating_add(h).min(self.fb.height);
+        let max_x = x.saturating_add(w).min(self.fb.width);
+        let scale_x = ((1024u64 << 16) / self.fb.width.max(1) as u64) as u64;
+        let scale_y = ((1024u64 << 16) / self.fb.height.max(1) as u64) as u64;
+        let format = self.fb.format;
+        for cy in y..max_y {
+            let ny = ((cy as u64 * scale_y) >> 16) as i32;
+            let dy_cyan = ny - CYAN_Y;
+            let dy_blue = ny - BLUE_Y;
+            let dy_cyan_sq = (dy_cyan * dy_cyan) as u32;
+            let dy_blue_sq = (dy_blue * dy_blue) as u32;
+            let mut offset = cy * stride_bytes + x * PIXEL_BYTES;
+            let mut nx_fixed = x as u64 * scale_x;
+            for _ in x..max_x {
+                let nx = (nx_fixed >> 16) as i32;
+                let dx_cyan = nx - CYAN_X;
+                let dx_blue = nx - BLUE_X;
+                let cyan = glow_alpha_shift(
+                    (dx_cyan * dx_cyan) as u32 + dy_cyan_sq,
+                    GLOW_R2,
+                    CYAN_STRENGTH,
+                ) as usize;
+                let blue = glow_alpha_shift(
+                    (dx_blue * dx_blue) as u32 + dy_blue_sq,
+                    GLOW_R2,
+                    BLUE_STRENGTH,
+                ) as usize;
+                let packed = GLOW_TABLE[cyan * GLOW_TABLE_SIDE + blue];
+                let word = glow_word(packed, format);
+                unsafe {
+                    store_pixel(ptr, offset, word);
+                }
+                offset += PIXEL_BYTES;
+                nx_fixed += scale_x;
+            }
+        }
+    }
+
+    pub fn fill_background_rect_i32(&mut self, x: i32, y: i32, w: i32, h: i32) {
+        let x0 = x.max(0);
+        let y0 = y.max(0);
+        let x1 = x.saturating_add(w).min(self.fb.width as i32);
+        let y1 = y.saturating_add(h).min(self.fb.height as i32);
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        self.fill_background_rect(
+            x0 as usize,
+            y0 as usize,
+            (x1 - x0) as usize,
+            (y1 - y0) as usize,
+        );
     }
 
     pub fn fill_rect(&mut self, x: usize, y: usize, w: usize, h: usize, color: Rgb888) {

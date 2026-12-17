@@ -1,5 +1,6 @@
 use crate::kernel::drivers::{keyboard, ps2_mouse};
 use crate::kernel::interrupts::{apic, dispatch, idt, ioapic};
+use crate::kernel::memory::paging::kpti;
 use crate::kernel::utils::bootlog;
 use crate::kernel::utils::port::{inb, outb};
 use crate::kernel::utils::sync::SpinMutex;
@@ -225,6 +226,8 @@ fn configure(keyboard_irq: bool, mouse_irq: bool) {
 }
 
 extern "x86-interrupt" fn irq_handler(_frame: InterruptStackFrame) {
+    let from_user = kpti::enter_from();
     drain();
-    apic::send_eoi();
+    apic::end_of_interrupt();
+    kpti::leave_to(from_user);
 }

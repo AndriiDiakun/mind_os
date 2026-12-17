@@ -52,6 +52,7 @@ pub const ATA_CMD_READ_DMA: u8 = 0xC8;
 pub const ATA_CMD_WRITE_DMA: u8 = 0xCA;
 pub const ATA_CMD_READ_DMA_EXT: u8 = 0x25;
 pub const ATA_CMD_WRITE_DMA_EXT: u8 = 0x35;
+pub const ATA_CMD_FLUSH_CACHE_EXT: u8 = 0xEA;
 
 pub struct VolatileRegs {
     base: usize,
@@ -82,7 +83,7 @@ pub struct CommandTable {
 }
 
 impl CommandTable {
-    pub unsafe fn program(&mut self, fis: &[u8; 0x40], dba: u32, byte_count: u32) {
+    pub unsafe fn program(&mut self, fis: &[u8; 0x40], dba: u64, byte_count: u32) {
         let fis_ptr = self.fis.as_mut_ptr();
         for (i, &byte) in fis.iter().enumerate() {
             write_volatile(fis_ptr.add(i), byte);
@@ -95,11 +96,16 @@ impl CommandTable {
         for i in 0..self.reserved.len() {
             write_volatile(reserved_ptr.add(i), 0);
         }
-        write_volatile(&mut self.prdt[0].dba, dba);
-        write_volatile(&mut self.prdt[0].dbau, 0);
+        let (low, high) = split_address(dba);
+        write_volatile(&mut self.prdt[0].dba, low);
+        write_volatile(&mut self.prdt[0].dbau, high);
         write_volatile(&mut self.prdt[0].reserved, 0);
         write_volatile(&mut self.prdt[0].byte_count, byte_count);
     }
+}
+
+pub const fn split_address(address: u64) -> (u32, u32) {
+    (address as u32, (address >> 32) as u32)
 }
 
 #[repr(C)]
@@ -139,6 +145,25 @@ pub fn build_command_fis(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flush_cache_fis_carries_only_the_command() {
+        let fis = build_command_fis(ATA_CMD_FLUSH_CACHE_EXT, 0xE0, 0, 0, true);
+        assert_eq!(fis[0], FIS_H2D_REGISTER);
+        assert_eq!(fis[1], FIS_COMMAND_FLAG);
+        assert_eq!(fis[2], ATA_CMD_FLUSH_CACHE_EXT);
+        assert_eq!(fis[3], 0);
+        assert_eq!(&fis[4..7], &[0, 0, 0]);
+        assert_eq!(fis[7], 0xE0);
+        assert_eq!(&fis[8..14], &[0, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn split_address_keeps_the_high_dword() {
+        assert_eq!(split_address(0x1_2345_6789), (0x2345_6789, 1));
+        assert_eq!(split_address(0xFFFF_FFFF), (0xFFFF_FFFF, 0));
+        assert_eq!(split_address(0x1_0000_0000), (0, 1));
+    }
 
     #[test]
     fn lba28_keeps_high_nibble_in_the_device_register() {

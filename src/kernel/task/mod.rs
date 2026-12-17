@@ -5,7 +5,7 @@ use core::future::Future;
 use core::hint::spin_loop;
 use core::pin::Pin;
 use core::task::{Context, Poll, Waker};
-use x86_64::instructions::interrupts::without_interrupts;
+use x86_64::instructions::interrupts::{self, without_interrupts};
 
 type Job = fn();
 
@@ -43,15 +43,18 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
     loop {
         match pinned.as_mut().poll(&mut context) {
             Poll::Ready(output) => return output,
-            Poll::Pending if timer::is_ticking() => {
-                if spins < SPIN_POLLS {
-                    spins += 1;
-                    spin_loop();
+            Poll::Pending => {
+                if timer::ticks_recent() && interrupts::are_enabled() {
+                    if spins < SPIN_POLLS {
+                        spins += 1;
+                        spin_loop();
+                    } else {
+                        x86_64::instructions::hlt();
+                    }
                 } else {
-                    x86_64::instructions::hlt();
+                    spin_loop();
                 }
             }
-            Poll::Pending => spin_loop(),
         }
     }
 }
@@ -76,16 +79,16 @@ impl<F: FnMut() -> Option<bool> + Unpin> Future for WaitUntil<F> {
         if let Some(result) = (this.check)() {
             return Poll::Ready(result);
         }
-        if !timer::is_ticking() {
+        if timer::timeout_elapsed(this.deadline) {
+            return Poll::Ready(false);
+        }
+        if !timer::has_time_source() {
             for _ in 0..timer::FALLBACK_SPINS {
                 if let Some(result) = (this.check)() {
                     return Poll::Ready(result);
                 }
                 spin_loop();
             }
-            return Poll::Ready(false);
-        }
-        if timer::timeout_elapsed(this.deadline) {
             return Poll::Ready(false);
         }
         Poll::Pending

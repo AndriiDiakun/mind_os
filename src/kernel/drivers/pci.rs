@@ -1,11 +1,13 @@
 use alloc::vec::Vec;
 use core::ptr::write_volatile;
 use crate::kernel::interrupts::apic;
+use crate::kernel::memory::paging;
 use crate::kernel::utils::acpi;
 use crate::kernel::utils::bootlog;
 use crate::kernel::utils::port::{inl, outl};
 
 use super::i2c;
+use super::pci_caps;
 
 const CONFIG_ADDRESS: u16 = 0xCF8;
 const CONFIG_DATA: u16 = 0xCFC;
@@ -93,15 +95,16 @@ fn read_config_u8(bus: u8, device: u8, function: u8, offset: u8) -> u8 {
 }
 
 fn find_capability(bus: u8, device: u8, function: u8, cap_id: u8) -> Option<u8> {
-    let mut offset = read_config_u8(bus, device, function, CAP_POINTER) & 0xFC;
-    while offset != 0 {
+    let mut visited = 0u64;
+    let mut raw = read_config_u8(bus, device, function, CAP_POINTER);
+    loop {
+        let offset = pci_caps::next_offset(raw, &mut visited)?;
         let header = read_config_u16(bus, device, function, offset);
         if header as u8 == cap_id {
             return Some(offset);
         }
-        offset = (header >> 8) as u8 & 0xFC;
+        raw = (header >> 8) as u8;
     }
-    None
 }
 
 fn msi_address() -> u32 {
@@ -113,13 +116,34 @@ impl AhciController {
         let Some(offset) = find_capability(self.bus, self.device, self.function, CAP_MSI) else {
             return false;
         };
-        let control = read_config_u16(self.bus, self.device, self.function, offset + 2);
+        let Some(control_offset) = offset.checked_add(2) else {
+            return false;
+        };
+        let Some(address_offset) = offset.checked_add(4) else {
+            return false;
+        };
+        let control = read_config_u16(self.bus, self.device, self.function, control_offset);
         if control & 0x8000 != 0 {
             return false;
         }
-        write_config_u32(self.bus, self.device, self.function, offset + 4, msi_address());
-        write_config_u16(self.bus, self.device, self.function, offset + 8, vector as u16);
-        write_config_u16(self.bus, self.device, self.function, offset + 2, control | MSI_ENABLE);
+        write_config_u32(self.bus, self.device, self.function, address_offset, msi_address());
+        let data_offset = if control & (1 << 7) != 0 {
+            let Some(high_offset) = address_offset.checked_add(4) else {
+                return false;
+            };
+            write_config_u32(self.bus, self.device, self.function, high_offset, 0);
+            let Some(data_offset) = high_offset.checked_add(4) else {
+                return false;
+            };
+            data_offset
+        } else {
+            let Some(data_offset) = address_offset.checked_add(4) else {
+                return false;
+            };
+            data_offset
+        };
+        write_config_u16(self.bus, self.device, self.function, data_offset, vector as u16);
+        write_config_u16(self.bus, self.device, self.function, control_offset, control | MSI_ENABLE);
         let command = read_config_u16(self.bus, self.device, self.function, CMD_REGISTER);
         write_config_u16(self.bus, self.device, self.function, CMD_REGISTER, command | CMD_INTX_DISABLE);
         true
@@ -131,11 +155,17 @@ impl NvmeController {
         let Some(offset) = find_capability(self.bus, self.device, self.function, CAP_MSIX) else {
             return false;
         };
-        let control = read_config_u16(self.bus, self.device, self.function, offset + 2);
+        let Some(control_offset) = offset.checked_add(2) else {
+            return false;
+        };
+        let Some(table_offset) = offset.checked_add(4) else {
+            return false;
+        };
+        let control = read_config_u16(self.bus, self.device, self.function, control_offset);
         if control & MSIX_ENABLE != 0 {
             return false;
         }
-        let table = read_config_u32(self.bus, self.device, self.function, offset + 4);
+        let table = read_config_u32(self.bus, self.device, self.function, table_offset);
         if table & 0x7 != 0 {
             return false;
         }
@@ -146,7 +176,7 @@ impl NvmeController {
             write_volatile(table_base.add(2), vector as u32);
             write_volatile(table_base.add(3), 0);
         }
-        write_config_u16(self.bus, self.device, self.function, offset + 2, control | MSIX_ENABLE);
+        write_config_u16(self.bus, self.device, self.function, control_offset, control | MSIX_ENABLE);
         let command = read_config_u16(self.bus, self.device, self.function, CMD_REGISTER);
         write_config_u16(self.bus, self.device, self.function, CMD_REGISTER, command | CMD_INTX_DISABLE);
         true
@@ -157,7 +187,7 @@ pub struct AhciController {
     pub bus: u8,
     pub device: u8,
     pub function: u8,
-    pub abar: u32,
+    pub abar: u64,
 }
 
 pub struct NvmeController {
@@ -223,11 +253,15 @@ fn probe_ahci(bus: u8, device: u8, function: u8) -> Option<AhciController> {
         }
         return None;
     }
-    let abar = read_config_u32(bus, device, function, 0x24) & 0xFFFF_FFF0;
+    let bar = read_bar(bus, device, function, 0x24);
+    let mut abar = if bar.is_io { 0 } else { bar.address };
+    ensure_mmio(abar);
     if abar == 0 {
         ensure_memory_decode(bus, device, function);
-        let recheck = read_config_u32(bus, device, function, 0x24) & 0xFFFF_FFF0;
-        if recheck == 0 {
+        let recheck = read_bar(bus, device, function, 0x24);
+        abar = if recheck.is_io { 0 } else { recheck.address };
+        ensure_mmio(abar);
+        if abar == 0 {
             bootlog::log(&alloc::format!(
                 "PCI: AHCI {}:{:02X}.{} has no ABAR\n",
                 bus,
@@ -241,9 +275,9 @@ fn probe_ahci(bus: u8, device: u8, function: u8) -> Option<AhciController> {
             bus,
             device,
             function,
-            recheck
+            abar
         ));
-        return Some(AhciController { bus, device, function, abar: recheck });
+        return Some(AhciController { bus, device, function, abar });
     }
     ensure_memory_decode(bus, device, function);
     bootlog::log(&alloc::format!(
@@ -256,14 +290,36 @@ fn probe_ahci(bus: u8, device: u8, function: u8) -> Option<AhciController> {
     Some(AhciController { bus, device, function, abar })
 }
 
-fn read_bar(bus: u8, device: u8, function: u8, offset: u8) -> u64 {
-    let low = read_config_u32(bus, device, function, offset);
-    let mut bar = (low & 0xFFFF_FFF0) as u64;
-    if low & 0x6 == 0x4 {
-        let high = read_config_u32(bus, device, function, offset + 4);
-        bar |= (high as u64) << 32;
+#[derive(Clone, Copy)]
+struct Bar {
+    address: u64,
+    is_io: bool,
+}
+
+impl Bar {
+    fn ensure_mapped(self) -> u64 {
+        if !self.is_io {
+            ensure_mmio(self.address);
+        }
+        self.address
     }
-    bar
+}
+
+fn read_bar(bus: u8, device: u8, function: u8, offset: u8) -> Bar {
+    let low = read_config_u32(bus, device, function, offset);
+    let mut address = (low & 0xFFFF_FFF0) as u64;
+    let is_io = low & 1 != 0;
+    if !is_io && low & 0x6 == 0x4 {
+        let high = read_config_u32(bus, device, function, offset + 4);
+        address |= (high as u64) << 32;
+    }
+    Bar { address, is_io }
+}
+
+fn ensure_mmio(base: u64) {
+    if base != 0 {
+        paging::ensure_device_range(base, paging::layout::MMIO_ENSURE_BYTES);
+    }
 }
 
 fn probe_nvme(bus: u8, device: u8, function: u8) -> Option<NvmeController> {
@@ -278,10 +334,10 @@ fn probe_nvme(bus: u8, device: u8, function: u8) -> Option<NvmeController> {
         return None;
     }
     let bar0 = read_bar(bus, device, function, 0x10);
-    if bar0 == 0 {
+    if bar0.address == 0 {
         ensure_memory_decode(bus, device, function);
         let recheck = read_bar(bus, device, function, 0x10);
-        if recheck == 0 {
+        if recheck.address == 0 {
             bootlog::log(&alloc::format!(
                 "PCI: NVMe {}:{:02X}.{} has no BAR\n",
                 bus,
@@ -290,16 +346,18 @@ fn probe_nvme(bus: u8, device: u8, function: u8) -> Option<NvmeController> {
             ));
             return None;
         }
+        let bar0 = recheck.ensure_mapped();
         bootlog::log(&alloc::format!(
             "PCI: NVMe {}:{:02X}.{} BAR appeared after enabling memory decode ({:#x})\n",
             bus,
             device,
             function,
-            recheck
+            bar0
         ));
-        return Some(NvmeController { bus, device, function, bar0: recheck });
+        return Some(NvmeController { bus, device, function, bar0 });
     }
     ensure_memory_decode(bus, device, function);
+    let bar0 = bar0.ensure_mapped();
     bootlog::log(&alloc::format!(
         "PCI: NVMe controller {}:{:02X}.{}, BAR {:#x}\n",
         bus,
@@ -359,11 +417,11 @@ fn probe_usb(bus: u8, device: u8, function: u8) -> Option<UsbController> {
         }
     };
     let bar_offset = if kind == UsbKind::Uhci { 0x20 } else { 0x10 };
-    let base = read_bar(bus, device, function, bar_offset);
-    if base == 0 {
+    let bar = read_bar(bus, device, function, bar_offset);
+    if bar.address == 0 {
         ensure_memory_decode(bus, device, function);
         let recheck = read_bar(bus, device, function, bar_offset);
-        if recheck == 0 {
+        if recheck.address == 0 {
             bootlog::log(&alloc::format!(
                 "USB: {} {}:{:02X}.{} has no BAR\n",
                 kind.name(),
@@ -373,20 +431,22 @@ fn probe_usb(bus: u8, device: u8, function: u8) -> Option<UsbController> {
             ));
             return None;
         }
+        let base = recheck.ensure_mapped();
         bootlog::log(&alloc::format!(
             "USB: {} {}:{:02X}.{} BAR appeared after enabling memory decode ({:#x})\n",
             kind.name(),
             bus,
             device,
             function,
-            recheck
+            base
         ));
-        return Some(UsbController { bus, device, function, kind, base: recheck });
+        return Some(UsbController { bus, device, function, kind, base });
     }
     ensure_memory_decode(bus, device, function);
     if kind == UsbKind::Uhci {
         ensure_io_decode(bus, device, function);
     }
+    let base = bar.ensure_mapped();
     let command = read_config_u16(bus, device, function, CMD_REGISTER);
     bootlog::log(&alloc::format!(
         "PCI: USB {} {}:{:02X}.{} command {:#06x}\n",
@@ -497,7 +557,10 @@ fn ensure_d0(bus: u8, device: u8, function: u8) {
     let Some(offset) = find_capability(bus, device, function, CAP_POWER_MANAGEMENT) else {
         return;
     };
-    let control = read_config_u16(bus, device, function, offset + PM_CONTROL_STATUS);
+    let Some(control_offset) = offset.checked_add(PM_CONTROL_STATUS) else {
+        return;
+    };
+    let control = read_config_u16(bus, device, function, control_offset);
     if control & PM_STATE_MASK == 0 {
         return;
     }
@@ -505,7 +568,7 @@ fn ensure_d0(bus: u8, device: u8, function: u8) {
         bus,
         device,
         function,
-        offset + PM_CONTROL_STATUS,
+        control_offset,
         control & !PM_STATE_MASK,
     );
     bootlog::log(&alloc::format!(
@@ -516,7 +579,7 @@ fn ensure_d0(bus: u8, device: u8, function: u8) {
         control & PM_STATE_MASK
     ));
     for _ in 0..1_000 {
-        let current = read_config_u16(bus, device, function, offset + PM_CONTROL_STATUS);
+        let current = read_config_u16(bus, device, function, control_offset);
         if current & PM_STATE_MASK == 0 {
             return;
         }
@@ -534,6 +597,7 @@ fn probe_i2c(
     function: u8,
     source: Option<&acpi::I2cSource>,
     addresses: Vec<u8>,
+    progress: &mut dyn FnMut(),
 ) -> Option<I2cController> {
     let (class, subclass, programming) = class_triple(bus, device, function)?;
     let candidate = subclass == SUBCLASS_OTHER
@@ -561,11 +625,19 @@ fn probe_i2c(
         ));
         return None;
     }
+    bootlog::log(&alloc::format!(
+        "I2C: {}:{:02X}.{} candidate, reading BAR\n",
+        bus,
+        device,
+        function
+    ));
+    progress();
     let mut bar = read_bar(bus, device, function, 0x10);
-    if bar == 0 {
+    progress();
+    if bar.address == 0 {
         ensure_memory_decode(bus, device, function);
         bar = read_bar(bus, device, function, 0x10);
-        if bar == 0 {
+        if bar.address == 0 {
             bootlog::log(&alloc::format!(
                 "I2C: {}:{:02X}.{} has no memory BAR\n",
                 bus,
@@ -575,8 +647,19 @@ fn probe_i2c(
             return None;
         }
     }
+    let bar = bar.ensure_mapped();
+    progress();
     ensure_memory_decode(bus, device, function);
     ensure_d0(bus, device, function);
+    progress();
+    bootlog::log(&alloc::format!(
+        "I2C: {}:{:02X}.{} BAR {:#x}, memory decode and power ready\n",
+        bus,
+        device,
+        function,
+        bar
+    ));
+    progress();
     let vendor = read_config_u16(bus, device, function, 0);
     let mut component = read_mmio_u32(bar + u64::from(i2c::DESIGNWARE_COMPONENT_REG));
     if let Some(source) = source {
@@ -593,6 +676,7 @@ fn probe_i2c(
             caps.device_type(),
             component
         ));
+        progress();
         if component != i2c::DESIGNWARE_COMPONENT {
             if vendor != VENDOR_INTEL || !caps.is_i2c() {
                 bootlog::log(&alloc::format!(
@@ -612,8 +696,18 @@ fn probe_i2c(
                     function,
                     component
                 ));
+                progress();
             }
         }
+    } else {
+        bootlog::log(&alloc::format!(
+            "I2C: {}:{:02X}.{} component {:#010x}\n",
+            bus,
+            device,
+            function,
+            component
+        ));
+        progress();
     }
     if component != i2c::DESIGNWARE_COMPONENT {
         bootlog::log(&alloc::format!(
@@ -627,6 +721,14 @@ fn probe_i2c(
         return None;
     }
     let control = read_mmio_u32(bar + u64::from(DESIGNWARE_CON_REG));
+    bootlog::log(&alloc::format!(
+        "I2C: {}:{:02X}.{} control {:#010x}\n",
+        bus,
+        device,
+        function,
+        control
+    ));
+    progress();
     if control & !DESIGNWARE_CON_VALID_BITS != 0 {
         bootlog::log(&alloc::format!(
             "I2C: {}:{:02X}.{} BAR {:#x} looks like another DesignWare block (con {:#010x})\n",
@@ -674,19 +776,24 @@ fn probe_i2c(
     })
 }
 
-fn scan_i2c_controllers() -> Vec<I2cController> {
+fn scan_i2c_controllers(progress: &mut dyn FnMut()) -> Vec<I2cController> {
     let mut controllers = Vec::new();
     for_each_function(|bus, device, function| {
-        if let Some(controller) = probe_i2c(bus, device, function, None, Vec::new()) {
+        if let Some(controller) =
+            probe_i2c(bus, device, function, None, Vec::new(), &mut *progress)
+        {
             controllers.push(controller);
         }
     });
     controllers
 }
 
-pub fn find_i2c_controllers(sources: &[acpi::I2cSource]) -> Vec<I2cController> {
+pub fn find_i2c_controllers(
+    sources: &[acpi::I2cSource],
+    progress: &mut dyn FnMut(),
+) -> Vec<I2cController> {
     if sources.is_empty() {
-        return scan_i2c_controllers();
+        return scan_i2c_controllers(progress);
     }
     let mut controllers = Vec::new();
     let mut matched = Vec::new();
@@ -710,7 +817,9 @@ pub fn find_i2c_controllers(sources: &[acpi::I2cSource]) -> Vec<I2cController> {
             }
         }
         let source = &sources[indices[0]];
-        if let Some(controller) = probe_i2c(bus, device, function, Some(source), addresses) {
+        if let Some(controller) =
+            probe_i2c(bus, device, function, Some(source), addresses, &mut *progress)
+        {
             for &index in &indices {
                 matched[index] = true;
             }
@@ -726,7 +835,7 @@ pub fn find_i2c_controllers(sources: &[acpi::I2cSource]) -> Vec<I2cController> {
     }
     if controllers.is_empty() {
         bootlog::log("I2C: ACPI mapping produced no controller, scanning all serial bus functions\n");
-        return scan_i2c_controllers();
+        return scan_i2c_controllers(progress);
     }
     controllers
 }

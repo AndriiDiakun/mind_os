@@ -17,42 +17,42 @@ def show_diagnostics(config: ProjectConfig) -> None:
     ovmf = config.find_ovmf()
     binary = config.efi_binary(release=True)
     rows = [
-        ("Rust Compiler (rustc)", "[green]OK[/green]" if rustc else "[red]Відсутній[/red]", str(rustc or "Не знайдено")),
-        ("Cargo Manager", "[green]OK[/green]" if cargo else "[red]Відсутній[/red]", str(cargo or "Не знайдено")),
-        ("Rustup Toolchain", "[green]OK[/green]" if rustup else "[red]Відсутній[/red]", str(rustup or "Не знайдено")),
-        ("QEMU Emulator", "[green]OK[/green]" if qemu else "[red]Відсутній[/red]", str(qemu or "Не знайдено")),
-        ("OVMF UEFI Firmware", "[green]OK[/green]" if ovmf else "[yellow]Відсутня[/yellow]", str(ovmf or "Не знайдено")),
-        ("Release Binary (.efi)", "[green]Зібрано[/green]" if binary.is_file() else "[dim]Не зібрано[/dim]", str(binary if binary.is_file() else "Потрібна збірка")),
+        ("Rust Compiler (rustc)", "[green]OK[/green]" if rustc else "[red]Missing[/red]", str(rustc or "Not found")),
+        ("Cargo Manager", "[green]OK[/green]" if cargo else "[red]Missing[/red]", str(cargo or "Not found")),
+        ("Rustup Toolchain", "[green]OK[/green]" if rustup else "[red]Missing[/red]", str(rustup or "Not found")),
+        ("QEMU Emulator", "[green]OK[/green]" if qemu else "[red]Missing[/red]", str(qemu or "Not found")),
+        ("OVMF UEFI Firmware", "[green]OK[/green]" if ovmf else "[yellow]Missing[/yellow]", str(ovmf or "Not found")),
+        ("Release Binary (.efi)", "[green]Built[/green]" if binary.is_file() else "[dim]Not built[/dim]", str(binary if binary.is_file() else "Build required")),
     ]
-    log_table("📊 Діагностика середовища розробки", rows)
+    log_table("📊 Development Environment Diagnostics", rows)
 
 
 def print_menu() -> None:
     menu_items = [
-        ("1", "🚀 Зібрати та запустити в QEMU (Release)"),
-        ("2", "🛠️  Зібрати проект (Release)"),
-        ("3", "🔧 Зібрати проект (Debug)"),
-        ("4", "🔍 Перевірити код (cargo check)"),
-        ("5", "🧪 Запустити автоматичний тест завантаження"),
-        ("6", "🧹 Очистити каталог збірки (cargo clean)"),
-        ("7", "📊 Показати статус системи та діагностику"),
-        ("8", "📦 Створити USB-дистрибутив (тека + образ для Rufus/Etcher)"),
-        ("9", "💾 Зібрати та скопіювати EFI на флешку (BOOTX64.EFI)"),
-        ("0", "🚪 Вийти"),
+        ("1", "🚀 Build and run in QEMU (Release)"),
+        ("2", "🛠️  Build project (Release)"),
+        ("3", "🔧 Build project (Debug)"),
+        ("4", "🔍 Check code (cargo check)"),
+        ("5", "🧪 Run automated boot test"),
+        ("6", "🧹 Clean build directory (cargo clean)"),
+        ("7", "📊 Show system status and diagnostics"),
+        ("8", "📦 Create USB distribution (folder + Rufus/Etcher image)"),
+        ("9", "💾 Build and copy EFI to a USB stick (BOOTX64.EFI)"),
+        ("0", "🚪 Exit"),
     ]
-    console.print("\n[bold cyan]─── Головне меню управління Mind OS ───[/bold cyan]")
+    console.print("\n[bold cyan]─── Mind OS Control Menu ───[/bold cyan]")
     for key, label in menu_items:
         console.print(f" [bold yellow]{key}[/bold yellow] │ {label}")
     console.print("[bold cyan]──────────────────────────────────────[/bold cyan]")
 
 
 def run_interactive_menu(config: ProjectConfig) -> None:
-    log_header("🌌 Mind OS Management Console", "Інструмент збірки, тестування та запуску Bare Metal OS")
+    log_header("🌌 Mind OS Management Console", "Build, test and run the Bare Metal OS")
     while True:
         print_menu()
-        choice = Prompt.ask("\n[bold green]Виберіть дію[/bold green]", choices=["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"], default="1")
+        choice = Prompt.ask("\n[bold green]Choose an action[/bold green]", choices=["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"], default="1")
         if choice == "0":
-            log_info("Завершення роботи. До зустрічі!")
+            log_info("Exiting. Goodbye!")
             break
         elif choice == "1":
             if ensure_uefi_target(config) and build_project(config, release=True) and prepare_boot_disk(config, release=True):
@@ -77,5 +77,5 @@ def run_interactive_menu(config: ProjectConfig) -> None:
                 package_all(config, release=True)
         elif choice == "9":
             if ensure_uefi_target(config) and build_project(config, release=True):
-                letter = Prompt.ask("Літера диска (Enter — визначити автоматично)", default="").strip().upper()
+                letter = Prompt.ask("Drive letter (Enter — detect automatically)", default="").strip().upper()
                 deploy_usb(config, letter or None)

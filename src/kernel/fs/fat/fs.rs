@@ -3,9 +3,10 @@ use alloc::vec::Vec;
 use crate::kernel::drivers::block::BlockDevice;
 use crate::kernel::fs::detect::FsKind;
 use crate::kernel::fs::entry::{dir_node, file_node, node_cluster, FsEntry, NodeId};
-use crate::kernel::fs::volume::{FileReader, FileSystem};
+use crate::kernel::fs::volume::{FileReader, FileSystem, FileWriter};
 use crate::kernel::fs::{name_matches, FsError};
 use super::read::FatReader;
+use super::writer::FatWriter;
 use super::{FatFile, FatFs};
 
 impl FileSystem for FatFs {
@@ -74,6 +75,20 @@ impl FileSystem for FatFs {
         FatFs::write_file(self, drive, node_cluster(dir), name, data)
     }
 
+    fn create_writer(
+        &self,
+        drive: &dyn BlockDevice,
+        dir: NodeId,
+        name: &str,
+    ) -> Result<Box<dyn FileWriter>, FsError> {
+        Ok(Box::new(FatWriter::create(
+            self.clone(),
+            drive,
+            node_cluster(dir),
+            name,
+        )?))
+    }
+
     fn create_dir(
         &self,
         drive: &dyn BlockDevice,
@@ -91,6 +106,15 @@ impl FileSystem for FatFs {
         name: &str,
     ) -> Result<(), FsError> {
         FatFs::delete_file(self, drive, node_cluster(dir), name)
+    }
+
+    fn delete_dir(
+        &self,
+        drive: &dyn BlockDevice,
+        dir: NodeId,
+        name: &str,
+    ) -> Result<(), FsError> {
+        FatFs::delete_dir(self, drive, node_cluster(dir), name)
     }
 }
 

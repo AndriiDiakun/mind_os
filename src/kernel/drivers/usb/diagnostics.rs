@@ -2,6 +2,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::kernel::drivers::block::BlockDevice;
 use crate::kernel::drivers::usb::{events, hid, msc};
 use crate::kernel::fs::VfsManager;
 
