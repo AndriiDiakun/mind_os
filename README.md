@@ -5,6 +5,7 @@
   <img src="https://img.shields.io/badge/platform-x86__64%20UEFI-lightgrey" alt="Platform: x86_64 UEFI">
   <img src="https://img.shields.io/badge/language-Rust-orange" alt="Language: Rust">
   <img src="https://img.shields.io/badge/no__std-yes-green" alt="no_std">
+  <a href="https://doi.org/10.5281/zenodo.25349303"><img src="https://zenodo.org/badge/github/1479913486.svg" alt="DOI"></a>
 </p>
 
 **An experimental 64-bit operating system written from scratch in Rust — own UEFI bootloader, own `no_std` kernel, FAT16/32 and exFAT with write support, read-only NTFS, ATA/AHCI/NVMe drivers, own USB stack (UHCI / OHCI / EHCI / xHCI), HID over I2C touchpads, a text shell, and a from-scratch LLM inference engine that runs GGUF models on bare metal.**
@@ -13,7 +14,7 @@ One file on a FAT32 stick — and a computer with no installed operating system 
 
 **MindLM** is the language-model engine I wrote from scratch for this system: `no_std`, not a port of llama.cpp and no host OS underneath. It reads a GGUF file through Mind OS's own filesystems, maps the weights into a Ring 3 process with zero copies, and generates tokens with AVX2/FMA and integer 8-bit kernels while the kernel stays out of the picture.
 
-**Status:** v1.0.0 — a self-contained x86_64 OS: SMP, Ring 3 processes with capability-based rights, FAT16/32 and exFAT write with read-only NTFS, ATA/AHCI/NVMe, own USB stack with hot-plug, and local GGUF inference with MindLM.
+**Status:** v1.0.0 — a self-contained x86_64 OS: SMP, Ring 3 processes with capability-based rights, FAT16/32 and exFAT write with read-only NTFS, ATA/AHCI/NVMe, own USB stack with hot-plug, and local GGUF inference with MindLM. **DOI:** [10.5281/zenodo.25349304](https://doi.org/10.5281/zenodo.25349304) (all versions: [10.5281/zenodo.25349303](https://doi.org/10.5281/zenodo.25349303)).
 
 **Runs on:** any 64-bit x86 PC or Intel Mac with UEFI — one stick, no installer and no disk, ~10 MiB of RAM for the kernel and framebuffer (a model needs its own file size in RAM on top).
 
@@ -233,9 +234,7 @@ MindLM runs single-file GGUF v3 models with these requirements:
 | Tensor types | F32, F16, BF16, Q4_0, Q5_0, Q8_0, Q4_K, Q6_K |
 | Container | one GGUF v3 file; split models are not supported |
 
-Tested models: Qwen2.5-Coder-0.5B-Instruct Q4_K_M (379 MiB) and Qwen2.5-Coder-7B-Instruct Q4_K_M
-(4.7 GiB). The `gguf` and `gguf <file> scan` commands inspect any valid GGUF file, while `model` and
-`chat` require the supported architecture, tokenizer and tensor types.
+Tested models: [Qwen2.5-Coder-0.5B-Instruct Q4_K_M](https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF) (379 MiB) and [Qwen2.5-Coder-7B-Instruct Q4_K_M](https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF) (4.7 GiB). The `gguf` and `gguf <file> scan` commands inspect any valid GGUF file, while `model` and `chat` require the supported architecture, tokenizer and tensor types.
 
 Not supported: MoE, SSM, hybrid or other architectures (for example `qwen4exp`), other tokenizer
 pre-tokenizers (for example `qwen4`), and split GGUF files. Such files are rejected before their

@@ -8,6 +8,7 @@
 >
 > Author: Andrii Diakun (Андрій Дякун), AI architect and independent AI researcher,
 > ORCID 0009-0001-5573-1885.
+> DOI: [10.5281/zenodo.25349304](https://doi.org/10.5281/zenodo.25349304) (all versions: [10.5281/zenodo.25349303](https://doi.org/10.5281/zenodo.25349303)).
 
 ## Start here
 

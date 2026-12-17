@@ -18,7 +18,14 @@ license: GPL-3.0-only
 repository-code: "https://github.com/AndriiDiakun/mind_os"
 url: "https://github.com/AndriiDiakun/mind_os"
 version: 1.0.0
-date-released: 2026-12-12
+date-released: 2026-12-17
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.25349304
+    description: Zenodo archive of Mind OS 1.0.0
+  - type: doi
+    value: 10.5281/zenodo.25349303
+    description: Zenodo concept DOI (all versions)
 keywords:
   - operating system
   - osdev
