@@ -587,6 +587,7 @@ with the contribution in [CREDITS.md](CREDITS.md) and in the `about` command.
 
 ## Documentation
 
+- [Mind OS project page on Revelint](https://revelint.io/en/products/mind-os) — overview, screenshots and canonical links (also [Українською](https://revelint.io/uk/products/mind-os)).
 - [FEATURES.md](FEATURES.md) — a short, plain-language list of what works today.
 - [CHANGELOG.md](CHANGELOG.md) — what changed in each version.
 - [CREDITS.md](CREDITS.md) — the creator and accepted community contributors.

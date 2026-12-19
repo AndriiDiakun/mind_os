@@ -558,6 +558,7 @@ Mind OS. Якщо пропозицію додано до системи, авт�
 
 ## Документація
 
+- [Mind OS project page on Revelint (English)](https://revelint.io/en/products/mind-os) · [Сторінка проєкту Mind OS на Revelint (Українською)](https://revelint.io/uk/products/mind-os) — огляд, знімки та канонічні посилання.
 - [FEATURES.md](FEATURES.md) — короткий список того, що вже працює, без технічних деталей.
 - [CHANGELOG.md](CHANGELOG.md) — що змінилося в кожній версії.
 - [CREDITS.md](CREDITS.md) — засновник і долучені учасники спільноти.

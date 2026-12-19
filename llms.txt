@@ -13,6 +13,7 @@
 ## Start here
 
 - [Vision](https://github.com/AndriiDiakun/mind_os/blob/main/docs/mind-os-vision-en.md): why the system exists — an AI-native OS built around the user's context, not around files and windows.
+- [Project page on Revelint](https://revelint.io/en/products/mind-os): overview, screenshots and canonical links (Ukrainian: https://revelint.io/uk/products/mind-os).
 - [README](https://github.com/AndriiDiakun/mind_os/blob/main/README.md): what it is, what it needs, how to run it, and what has been proven on real hardware.
 - [Features](https://github.com/AndriiDiakun/mind_os/blob/main/FEATURES.md): what works today, in plain language, plus a short What's next.
 - [Changelog](https://github.com/AndriiDiakun/mind_os/blob/main/CHANGELOG.md): what changed in each version.
