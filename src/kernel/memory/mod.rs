@@ -10,6 +10,7 @@ use crate::kernel::interrupts::exceptions;
 use crate::kernel::utils::bootlog;
 use crate::kernel::utils::serial;
 use alloc::format;
+use core::sync::atomic::{AtomicU64, Ordering};
 use crate::kernel::utils::sync::SpinMutex;
 use crate::kernel::utils::text::StackText;
 use core::fmt::Write;
@@ -23,7 +24,21 @@ pub static FRAME_ALLOCATOR: SpinMutex<FrameAllocator> = SpinMutex::new(FrameAllo
 pub const KERNEL_HEAP_PAGES: usize = 1024;
 pub const KERNEL_HEAP_SIZE: usize = KERNEL_HEAP_PAGES * 4096;
 
+static PHYSICAL_LIMIT: AtomicU64 = AtomicU64::new(0);
+
+pub fn physical_limit() -> u64 {
+    PHYSICAL_LIMIT.load(Ordering::Acquire)
+}
+
 pub fn init_memory(memory_map: &MemoryMap) -> Result<(), &'static str> {
+    let mut limit = 0u64;
+    for desc in memory_map.entries() {
+        let end = desc
+            .phys_start
+            .saturating_add(desc.page_count.saturating_mul(4096));
+        limit = limit.max(end);
+    }
+    PHYSICAL_LIMIT.store(limit, Ordering::Release);
     let heap = regions::heap(memory_map, KERNEL_HEAP_PAGES).ok_or(
         "Не вдалося виділити неперервний блок RAM під пул динамічної пам'яті ядра (4 MiB)",
     )?;

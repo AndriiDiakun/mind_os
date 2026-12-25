@@ -1,8 +1,14 @@
+#[path = "fat/dir.rs"]
 mod dir;
+#[path = "fat/fs.rs"]
 mod fs;
+#[path = "fat/read.rs"]
 mod read;
+#[path = "fat/table.rs"]
 mod table;
+#[path = "fat/write.rs"]
 mod write;
+#[path = "fat/writer.rs"]
 mod writer;
 
 use core::cell::Cell;
@@ -38,6 +44,10 @@ pub(crate) struct DirSlot {
 }
 
 pub(crate) const DIR_READAHEAD: u32 = 8;
+pub(crate) const MAX_CHAIN_CLUSTERS: usize = 1 << 18;
+const MAX_FAT32_CLUSTERS: u32 = 0x0FFF_FFF5;
+const MAX_FAT16_CLUSTERS: u32 = 0xFFF5;
+const MAX_SECTORS_PER_CLUSTER: u32 = 128;
 const MBR_ENTRY_OFFSETS: [usize; 4] = [446, 462, 478, 494];
 const MBR_PARTITION_TYPE_GPT: u8 = 0xEE;
 
@@ -161,9 +171,18 @@ impl FatFs {
         }
 
         let sectors_per_cluster = boot_sector[13] as u32;
+        if sectors_per_cluster == 0
+            || !sectors_per_cluster.is_power_of_two()
+            || sectors_per_cluster > MAX_SECTORS_PER_CLUSTER
+        {
+            return Err(FsError::NotFat);
+        }
         let reserved_sectors = u16::from_le_bytes([boot_sector[14], boot_sector[15]]) as u32;
         let num_fats = boot_sector[16] as u32;
         let root_entries = u16::from_le_bytes([boot_sector[17], boot_sector[18]]) as u32;
+        if !matches!(num_fats, 1 | 2) {
+            return Err(FsError::NotFat);
+        }
 
         let fat16_sectors = u16::from_le_bytes([boot_sector[22], boot_sector[23]]) as u32;
         let is_fat32 = fat16_sectors == 0;
@@ -178,6 +197,9 @@ impl FatFs {
         } else {
             fat16_sectors
         };
+        if sectors_per_fat == 0 || reserved_sectors == 0 {
+            return Err(FsError::NotFat);
+        }
 
         let root_cluster = if is_fat32 {
             u32::from_le_bytes([
@@ -189,15 +211,6 @@ impl FatFs {
         } else {
             0
         };
-
-        let fat_start_lba = part_start_lba + reserved_sectors;
-        let root_dir_lba = fat_start_lba + (num_fats * sectors_per_fat);
-        let root_dir_sectors = (root_entries * 32 + 511) / 512;
-        let data_start_lba = root_dir_lba + root_dir_sectors;
-
-        if sectors_per_cluster == 0 || sectors_per_fat == 0 || reserved_sectors == 0 {
-            return Err(FsError::NotFat);
-        }
 
         if part_total == 0 {
             let total16 = u16::from_le_bytes([boot_sector[19], boot_sector[20]]) as u32;
@@ -212,17 +225,63 @@ impl FatFs {
                 ])
             };
         }
+        if part_total == 0
+            || part_start_lba
+                .checked_add(part_total)
+                .map_or(true, |end| end > drive.sectors())
+        {
+            return Err(FsError::Corrupt);
+        }
 
-        let data_sectors = part_total.saturating_sub(data_start_lba - part_start_lba);
+        let fat_start_lba = part_start_lba
+            .checked_add(reserved_sectors)
+            .ok_or(FsError::Corrupt)?;
+        let fat_sectors = num_fats
+            .checked_mul(sectors_per_fat)
+            .ok_or(FsError::Corrupt)?;
+        let root_dir_lba = fat_start_lba
+            .checked_add(fat_sectors)
+            .ok_or(FsError::Corrupt)?;
+        let root_dir_bytes = root_entries.checked_mul(32).ok_or(FsError::Corrupt)?;
+        let root_dir_sectors = root_dir_bytes
+            .checked_add(511)
+            .ok_or(FsError::Corrupt)?
+            / 512;
+        let data_start_lba = root_dir_lba
+            .checked_add(root_dir_sectors)
+            .ok_or(FsError::Corrupt)?;
+
+        let relative_data_start = data_start_lba
+            .checked_sub(part_start_lba)
+            .ok_or(FsError::Corrupt)?;
+        let data_sectors = part_total
+            .checked_sub(relative_data_start)
+            .ok_or(FsError::Corrupt)?;
         let cluster_count = data_sectors / sectors_per_cluster;
         if cluster_count < 2 {
             return Err(FsError::NotFat);
+        }
+        let max_clusters = if is_fat32 {
+            MAX_FAT32_CLUSTERS
+        } else {
+            MAX_FAT16_CLUSTERS
+        };
+        if cluster_count > max_clusters {
+            return Err(FsError::Corrupt);
+        }
+        let fat_entries = sectors_per_fat as u64
+            * if is_fat32 { 128 } else { 256 };
+        if cluster_count as u64 + 2 > fat_entries {
+            return Err(FsError::Corrupt);
+        }
+        if is_fat32 && (root_cluster < 2 || root_cluster >= cluster_count + 2) {
+            return Err(FsError::Corrupt);
         }
 
         Ok(Self {
             part_start_lba,
             sectors_per_cluster,
-            root_cluster: if is_fat32 && root_cluster == 0 { 2 } else { root_cluster },
+            root_cluster,
             is_fat32,
             data_start_lba,
             fat_start_lba,
@@ -251,7 +310,13 @@ impl FatFs {
             starts[slot] = lba;
             if kind == MBR_PARTITION_TYPE_GPT {
                 gpt_protective = true;
-            } else if kind != 0 && lba != 0 && sectors != 0 {
+            } else if kind != 0
+                && lba != 0
+                && sectors != 0
+                && lba
+                    .checked_add(sectors)
+                    .is_some_and(|end| end <= drive.sectors())
+            {
                 entries.push((lba, sectors));
             }
         }
@@ -318,18 +383,38 @@ impl FatFs {
             && (vbr[0] == 0xEB || vbr[0] == 0xE9)
     }
 
-    pub fn cluster_to_lba(&self, cluster: u32) -> u32 {
-        if cluster < 2 {
-            return self.data_start_lba;
+    pub(crate) fn cluster_limit(&self) -> u32 {
+        self.cluster_count + 2
+    }
+
+    pub(crate) fn valid_cluster(&self, cluster: u32) -> bool {
+        cluster >= 2 && cluster < self.cluster_limit()
+    }
+
+    pub fn cluster_to_lba(&self, cluster: u32) -> Result<u32, FsError> {
+        if !self.valid_cluster(cluster) {
+            return Err(FsError::Corrupt);
         }
-        self.data_start_lba + (cluster - 2) * self.sectors_per_cluster
+        let offset = cluster
+            .checked_sub(2)
+            .and_then(|value| value.checked_mul(self.sectors_per_cluster))
+            .ok_or(FsError::Corrupt)?;
+        self.data_start_lba
+            .checked_add(offset)
+            .ok_or(FsError::Corrupt)
     }
 
     pub fn next_cluster(&self, drive: &dyn BlockDevice, cluster: u32) -> Result<Option<u32>, FsError> {
+        if !self.valid_cluster(cluster) {
+            return Err(FsError::Corrupt);
+        }
         let mut fat_buf = [0u8; 512];
         if self.is_fat32 {
-            let fat_offset = cluster * 4;
-            let fat_sector = self.fat_start_lba + (fat_offset / 512);
+            let fat_offset = cluster.checked_mul(4).ok_or(FsError::Corrupt)?;
+            let fat_sector = self
+                .fat_start_lba
+                .checked_add(fat_offset / 512)
+                .ok_or(FsError::Corrupt)?;
             let ent_offset = (fat_offset % 512) as usize;
 
             drive.read_sector(fat_sector, &mut fat_buf)?;
@@ -342,12 +427,17 @@ impl FatFs {
 
             if val >= 0x0FFFFFF8 || val == 0 {
                 Ok(None)
-            } else {
+            } else if self.valid_cluster(val) {
                 Ok(Some(val))
+            } else {
+                Err(FsError::Corrupt)
             }
         } else {
-            let fat_offset = cluster * 2;
-            let fat_sector = self.fat_start_lba + (fat_offset / 512);
+            let fat_offset = cluster.checked_mul(2).ok_or(FsError::Corrupt)?;
+            let fat_sector = self
+                .fat_start_lba
+                .checked_add(fat_offset / 512)
+                .ok_or(FsError::Corrupt)?;
             let ent_offset = (fat_offset % 512) as usize;
 
             drive.read_sector(fat_sector, &mut fat_buf)?;
@@ -355,8 +445,10 @@ impl FatFs {
 
             if val >= 0xFFF8 || val == 0 {
                 Ok(None)
-            } else {
+            } else if self.valid_cluster(val) {
                 Ok(Some(val))
+            } else {
+                Err(FsError::Corrupt)
             }
         }
     }

@@ -5,6 +5,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::Cell;
 use core::sync::atomic::{AtomicU32, Ordering};
+use crate::kernel::drivers::block_range::{sector_buffer_bytes, valid_lba_range};
 use crate::kernel::fs::FsError;
 use crate::kernel::utils::sync::{SpinMutex, SpinMutexGuard};
 use crate::kernel::utils::{bootlog, timer};
@@ -36,8 +37,14 @@ pub trait BlockDevice {
     }
 
     fn read_sectors(&self, start_lba: u32, count: u32, buf: &mut [u8]) -> Result<(), FsError> {
-        if buf.len() < count as usize * SECTOR_SIZE {
+        let Some(bytes) = sector_buffer_bytes(count, SECTOR_SIZE) else {
             return Err(FsError::BufferTooSmall);
+        };
+        if buf.len() < bytes {
+            return Err(FsError::BufferTooSmall);
+        }
+        if !valid_lba_range(start_lba, count, self.sectors()) {
+            return Err(FsError::ReadError);
         }
         for i in 0..count {
             let offset = i as usize * SECTOR_SIZE;
@@ -47,8 +54,14 @@ pub trait BlockDevice {
     }
 
     fn write_sectors(&self, start_lba: u32, count: u32, buf: &[u8]) -> Result<(), FsError> {
-        if buf.len() < count as usize * SECTOR_SIZE {
+        let Some(bytes) = sector_buffer_bytes(count, SECTOR_SIZE) else {
             return Err(FsError::BufferTooSmall);
+        };
+        if buf.len() < bytes {
+            return Err(FsError::BufferTooSmall);
+        }
+        if !valid_lba_range(start_lba, count, self.sectors()) {
+            return Err(FsError::WriteError);
         }
         for i in 0..count {
             let offset = i as usize * SECTOR_SIZE;
@@ -146,6 +159,9 @@ impl BlockDevice for BudgetDevice<'_> {
 
     fn read_sector(&self, lba: u32, buf: &mut [u8]) -> Result<(), FsError> {
         self.check()?;
+        if !valid_lba_range(lba, 1, self.device.sectors()) {
+            return Err(FsError::ReadError);
+        }
         let started = timer::uptime_ms();
         let result = self.device.read_sector(lba, buf);
         self.note(started, lba);
@@ -154,6 +170,9 @@ impl BlockDevice for BudgetDevice<'_> {
 
     fn write_sector(&self, lba: u32, buf: &[u8]) -> Result<(), FsError> {
         self.check()?;
+        if !valid_lba_range(lba, 1, self.device.sectors()) {
+            return Err(FsError::WriteError);
+        }
         let started = timer::uptime_ms();
         let result = self.device.write_sector(lba, buf);
         self.note(started, lba);

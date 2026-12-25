@@ -181,6 +181,13 @@ mod tests {
         assert_eq!(boot::parse(&sector).unwrap_err(), FsError::BadSignature);
     }
 
+    #[test]
+    fn boot_rejects_minimum_negative_record_size() {
+        let mut sector = boot_sector();
+        sector[64] = 0x80;
+        assert_eq!(boot::parse(&sector).unwrap_err(), FsError::Corrupt);
+    }
+
     fn fixed_record(sector_size: u32) -> Vec<u8> {
         let size = sector_size as usize * 2;
         let mut buf = vec![0u8; size];
@@ -345,14 +352,14 @@ mod tests {
             Run { vcn: 4, clusters: 2, lcn: Some(20) },
         ];
         let mut buf = vec![0u8; 1200];
-        let got = runlist::read_at(&disk, 0, 512, &runs, 500, 6 * 512, &mut buf).unwrap();
+        let got = runlist::read_at(&disk, 0, 64, 512, &runs, 500, 6 * 512, &mut buf).unwrap();
         assert_eq!(got, 1200);
         assert_eq!(buf[0], 0xA1);
         assert_eq!(buf[12], 0xA2);
         assert_eq!(buf[523], 0xA2);
         assert_eq!(buf[524], 0);
         let mut tail = [0u8; 16];
-        runlist::read_at(&disk, 0, 512, &runs, 2048, 6 * 512, &mut tail).unwrap();
+        runlist::read_at(&disk, 0, 64, 512, &runs, 2048, 6 * 512, &mut tail).unwrap();
         assert_eq!(tail[0], 0xB1);
     }
 
@@ -361,8 +368,70 @@ mod tests {
         let disk = MemDisk::new(32);
         let runs = [Run { vcn: 0, clusters: 1, lcn: Some(2) }];
         let mut buf = [0u8; 700];
-        let got = runlist::read_at(&disk, 0, 512, &runs, 0, 100, &mut buf).unwrap();
+        let got = runlist::read_at(&disk, 0, 64, 512, &runs, 0, 100, &mut buf).unwrap();
         assert_eq!(got, 100);
+    }
+
+    #[test]
+    fn runlist_rejects_wrapping_cluster_span() {
+        let mut bytes = vec![0x08];
+        bytes.extend_from_slice(&(1u64 << 52).to_le_bytes());
+        bytes.push(0);
+        let runs = runlist::parse(&bytes, 0).unwrap();
+        assert_eq!(runs[0].clusters, 1u64 << 52);
+        let disk = MemDisk::new(32);
+        let mut buf = [0u8; 512];
+        assert_eq!(
+            runlist::read_at(&disk, 0, 32, CLUSTER as u32, &runs, 0, CLUSTER as u64, &mut buf)
+                .unwrap_err(),
+            FsError::Corrupt
+        );
+    }
+
+    #[test]
+    fn runlist_rejects_outside_partition() {
+        let disk = MemDisk::new(64);
+        let runs = [Run {
+            vcn: 0,
+            clusters: 2,
+            lcn: Some(63),
+        }];
+        let mut buf = [0u8; 1024];
+        assert_eq!(
+            runlist::read_at(&disk, 0, 1, 512, &runs, 0, 1024, &mut buf).unwrap_err(),
+            FsError::Corrupt
+        );
+    }
+
+    #[test]
+    fn runlist_rejects_wrapping_lcn_offset() {
+        let disk = MemDisk::new(32);
+        let runs = [Run {
+            vcn: 0,
+            clusters: 1,
+            lcn: Some(i64::MAX as u64),
+        }];
+        let mut buf = [0u8; 512];
+        assert_eq!(
+            runlist::read_at(&disk, 0, 32, CLUSTER as u32, &runs, 0, CLUSTER as u64, &mut buf)
+                .unwrap_err(),
+            FsError::Corrupt
+        );
+    }
+
+    #[test]
+    fn runlist_rejects_zero_cluster_size() {
+        let disk = MemDisk::new(32);
+        let runs = [Run {
+            vcn: 0,
+            clusters: 1,
+            lcn: None,
+        }];
+        let mut buf = [0u8; 16];
+        assert_eq!(
+            runlist::read_at(&disk, 0, 32, 0, &runs, 0, 16, &mut buf).unwrap_err(),
+            FsError::Corrupt
+        );
     }
 
     fn index_root_with_entry() -> Vec<u8> {
@@ -664,5 +733,22 @@ mod tests {
         let src = fs.lookup(&disk, dev.node, "src").unwrap();
         assert!(src.is_dir);
         assert_eq!(src.node, (4u64 << 48) | 66);
+    }
+
+    #[test]
+    fn mount_survives_wrapping_upcase_runs() {
+        let mut disk = ntfs_image();
+        let mut runs = vec![0x08];
+        runs.extend_from_slice(&(1u64 << 52).to_le_bytes());
+        runs.push(0);
+        let upcase = file_record(
+            1,
+            0x0001,
+            &[nonresident_attr(0x80, &runs, CLUSTER as u64, 0)],
+        );
+        disk.put(MFT_LCN as usize * CLUSTER + 10 * 1024, &upcase);
+        let fs = ntfs::Ntfs::open_at(&disk, 0, TOTAL_SECTORS).unwrap();
+        let root = fs.read_dir(&disk, fs.root()).unwrap();
+        assert_eq!(names(&root), vec!["Dev", "readme.txt"]);
     }
 }

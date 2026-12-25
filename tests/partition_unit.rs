@@ -26,6 +26,7 @@ mod kernel {
         pub enum FsError {
             NotFat,
             ReadError,
+            Corrupt,
         }
     }
 
@@ -50,7 +51,7 @@ mod tests {
     use crate::kernel::drivers::block::BlockDevice;
     use crate::kernel::fs::FsError;
     use crate::partition::{
-        choose_default, scan_partitions, PartitionInfo, PartitionKind,
+        choose_default, gpt_entries, scan_partitions, PartitionInfo, PartitionKind,
     };
 
     const SECTOR: usize = 512;
@@ -298,6 +299,31 @@ mod tests {
         ]);
         let parts = scan_partitions(&disk);
         assert_eq!(choose_default(&parts).map(|part| part.number), Some(2));
+    }
+
+    #[test]
+    fn rejects_out_of_device_gpt_and_mbr_entries() {
+        let mut disk = build_gpt(&[]);
+        disk.write_at(SECTOR + 72, &0xFFFF_FFF0u32.to_le_bytes());
+        assert!(gpt_entries(&disk).is_err());
+
+        let disk = build_gpt(&[GptSpec {
+            start: 4000,
+            sectors: 1000,
+            guid: BASIC_GUID,
+            boot: boot_sector(FsKind::Fat),
+        }]);
+        assert!(scan_partitions(&disk).is_empty());
+
+        let mut disk = MemDisk::new(TOTAL);
+        let mut mbr = [0u8; SECTOR];
+        mbr[446 + 4] = 0x0C;
+        put_u32(&mut mbr, 446 + 8, 4000);
+        put_u32(&mut mbr, 446 + 12, 1000);
+        mbr[510] = 0x55;
+        mbr[511] = 0xAA;
+        disk.put_sector(0, &mbr);
+        assert!(scan_partitions(&disk).is_empty());
     }
 
     #[test]

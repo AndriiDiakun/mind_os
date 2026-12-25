@@ -7,6 +7,7 @@ use super::abi::{
     O_STREAM, O_TRUNC, O_WRONLY,
 };
 use super::config;
+use super::file_buffer;
 use crate::kernel::cpu::{self, MAX_CPUS};
 use crate::kernel::fs::entry::FsEntry;
 use crate::kernel::fs::{FileTarget, FsContext, FsError, OpenFile, OpenStream, VfsManager};
@@ -95,6 +96,20 @@ impl FileTable {
             .get_mut(index_of(fd)?)
             .and_then(Option::take)
             .ok_or(EBADF)
+    }
+
+    fn used_buffer(&self) -> usize {
+        self.entries.iter().flatten().fold(0usize, |total, entry| {
+            let bytes = match &entry.kind {
+                EntryKind::File { data, .. } => data.len(),
+                _ => 0,
+            };
+            total.saturating_add(bytes)
+        })
+    }
+
+    fn available_buffer(&self) -> usize {
+        config::OPEN_BUFFER_BUDGET.saturating_sub(self.used_buffer())
     }
 }
 
@@ -286,7 +301,13 @@ pub fn open(path: &str, flags: u64) -> Result<u64, u64> {
             None => return Err(ENODEV),
         }
     }
-    let backing = match with_fs_vfs(|vfs, context| open_backing(vfs, context, path, access, create, truncate)) {
+    let buffer_budget = match with_table(|table| table.available_buffer()) {
+        Some(value) => value,
+        None => return Err(ENODEV),
+    };
+    let backing = match with_fs_vfs(|vfs, context| {
+        open_backing(vfs, context, path, access, create, truncate, buffer_budget)
+    }) {
         Some(result) => result?,
         None => return Err(ENODEV),
     };
@@ -362,8 +383,9 @@ pub fn seek(fd: u64, offset: i64, whence: u64) -> Result<u64, u64> {
             return Err(EINVAL);
         }
         let next = next as u64;
+        let next_offset = usize::try_from(next).map_err(|_| EINVAL)?;
         if let EntryKind::File { offset, .. } = &mut entry.kind {
-            *offset = next as usize;
+            *offset = next_offset;
         }
         Ok(next)
     });
@@ -442,11 +464,12 @@ pub fn read(fd: u64, out: &mut [u8]) -> Result<usize, u64> {
             *offset += count;
             Ok(count)
         } else {
-            let available = data.len().saturating_sub(*offset);
-            let count = available.min(out.len()).min(config::IO_CHUNK);
-            out[..count].copy_from_slice(&data[*offset..*offset + count]);
-            *offset += count;
-            Ok(count)
+            Ok(file_buffer::read_buffered(
+                data,
+                offset,
+                out,
+                config::IO_CHUNK,
+            ))
         }
     });
     result.ok_or(ENODEV)?
@@ -501,6 +524,7 @@ pub fn write(fd: u64, data: &[u8]) -> Result<usize, u64> {
             return Err(EFBIG);
         }
         if end > file.len() {
+            file.try_reserve(end - file.len()).map_err(|_| ENOSPC)?;
             file.resize(end, 0);
         }
         file[*offset..end].copy_from_slice(data);
@@ -578,6 +602,7 @@ fn open_backing(
     access: Access,
     create: bool,
     truncate: bool,
+    buffer_budget: usize,
 ) -> Result<Backing, u64> {
     match access {
         Access::Read => vfs
@@ -589,23 +614,46 @@ fn open_backing(
                 created: false,
             })
             .map_err(fs_errno),
-        Access::Write | Access::ReadWrite => match vfs.read_file_in(context, path, config::FILE_SIZE_LIMIT) {
-            Ok((target, data)) => Ok(Backing {
-                target,
-                reader: None,
-                data: if truncate { Vec::new() } else { data },
-                created: false,
-            }),
-            Err(FsError::NotFound) if create => {
-                let target = vfs.create_target_in(context, path).map_err(fs_errno)?;
-                Ok(Backing {
+        Access::Write | Access::ReadWrite => {
+            if truncate {
+                return match vfs.open_handle_in(context, path) {
+                    Ok((target, _)) => Ok(Backing {
+                        target,
+                        reader: None,
+                        data: Vec::new(),
+                        created: false,
+                    }),
+                    Err(FsError::NotFound) if create => {
+                        let target = vfs.create_target_in(context, path).map_err(fs_errno)?;
+                        Ok(Backing {
+                            target,
+                            reader: None,
+                            data: Vec::new(),
+                            created: true,
+                        })
+                    }
+                    Err(error) => Err(fs_errno(error)),
+                };
+            }
+            let limit = config::FILE_SIZE_LIMIT.min(buffer_budget as u64);
+            match vfs.read_file_in(context, path, limit) {
+                Ok((target, data)) => Ok(Backing {
                     target,
                     reader: None,
-                    data: Vec::new(),
-                    created: true,
-                })
+                    data,
+                    created: false,
+                }),
+                Err(FsError::NotFound) if create => {
+                    let target = vfs.create_target_in(context, path).map_err(fs_errno)?;
+                    Ok(Backing {
+                        target,
+                        reader: None,
+                        data: Vec::new(),
+                        created: true,
+                    })
+                }
+                Err(error) => Err(fs_errno(error)),
             }
-            Err(error) => Err(fs_errno(error)),
-        },
+        }
     }
 }

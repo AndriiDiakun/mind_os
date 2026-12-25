@@ -14,7 +14,7 @@ One file on a FAT32 stick — and a computer with no installed operating system 
 
 **MindLM** is the language-model engine I wrote from scratch for this system: `no_std`, not a port of llama.cpp and no host OS underneath. It reads a GGUF file through Mind OS's own filesystems, maps the weights into a Ring 3 process with zero copies, and generates tokens with AVX2/FMA and integer 8-bit kernels while the kernel stays out of the picture.
 
-**Status:** v1.0.0 — a self-contained x86_64 OS: SMP, Ring 3 processes with capability-based rights, FAT16/32 and exFAT write with read-only NTFS, ATA/AHCI/NVMe, own USB stack with hot-plug, and local GGUF inference with MindLM. **DOI:** [10.5281/zenodo.25349304](https://doi.org/10.5281/zenodo.25349304) (all versions: [10.5281/zenodo.25349303](https://doi.org/10.5281/zenodo.25349303)).
+**Status:** v1.0.1 — a self-contained x86_64 OS: SMP, Ring 3 processes with capability-based rights, FAT16/32 and exFAT write with read-only NTFS, ATA/AHCI/NVMe, own USB stack with hot-plug, and local GGUF inference with MindLM. **DOI (archived 1.0.0 release):** [10.5281/zenodo.25349304](https://doi.org/10.5281/zenodo.25349304) (all versions: [10.5281/zenodo.25349303](https://doi.org/10.5281/zenodo.25349303)).
 
 **Runs on:** any 64-bit x86 PC or Intel Mac with UEFI — one stick, no installer and no disk, ~10 MiB of RAM for the kernel and framebuffer (a model needs its own file size in RAM on top).
 
@@ -71,12 +71,12 @@ Mind OS is not a full OS yet, but it already does real work on real hardware —
   and opens a small chat: questions and answers appear as indented `You:`/`AI:` turns, and the
   answer streams directly in the transcript while it is generated. The model runs on **MindLM**,
   the inference engine I wrote from scratch for this OS; the tested Qwen2.5-Coder-0.5B is 379 MiB, and
-  one core of a desktop i5 answers at about 30 tokens/s with ~0.3 s of prefill. The `.gguf` extension
+  one core of the tested i5 desktop answers at about 31 tokens/s with ~0.3 s of prefill. The `.gguf` extension
   can be omitted; inference runs in Ring 3, never in the kernel. While an answer is generated
   only Esc is accepted: the first Esc stops it, the second ends the chat with a short goodbye;
   Esc during loading cancels the load and frees the memory; `chat qwen -v` adds a muted
   tokens-per-second line under each answer.
-- **Learn or teach what an OS actually is.** The whole system is one UEFI file about a megabyte
+- **Learn or teach what an OS actually is.** The whole system is one UEFI file about 2 MB
   and a readable Rust codebase: boot, interrupts, memory, FAT, AHCI/NVMe, USB, a text UI. It also
   runs in QEMU.
 - **Help our project improve.** Every boot on a new machine and every log attached to an issue
@@ -106,14 +106,14 @@ Mind OS needs only one thing: a **64-bit x86 machine with UEFI**.
 | **CPU** | any x86_64 processor — Intel or AMD, one core is enough |
 | **Firmware** | UEFI with GOP (a linear framebuffer); CSM/Legacy off, Secure Boot off |
 | **RAM** | ~10 MiB at 1280×800: a 4 MiB kernel heap plus a screen-sized back buffer. If the back buffer cannot be allocated, the system falls back to single buffering. The firmware needs its own memory — on the QEMU bench, 128 MB total leaves 70 MB usable. |
-| **Disk** | no installation needed. The OS is one `BOOTX64.EFI` about a megabyte on a FAT32 stick (or an internal FAT32 ESP); internal ATA/AHCI/NVMe disks and USB drives are optional. |
+| **Disk** | no installation needed. The OS is one `BOOTX64.EFI` about 2 MB on a FAT32 stick (or an internal FAT32 ESP); internal ATA/AHCI/NVMe disks and USB drives are optional. |
 | **Display** | any GOP mode; 1280×800 is the reference, 1024×768 or larger is comfortable |
 | **Input** | PS/2 or USB keyboard; mouse/trackpad optional — every command works from the keyboard |
 
 Nothing extra is needed before the first boot: no partition table, no bootloader chain, no drivers
 to load. The firmware passes the machine's characteristics to the Mind OS kernel. Installation to
 an internal disk is optional and runs from the stick. The ready-made USB image is 34 MiB (the
-minimum FAT32 volume size); the OS itself is under two megabytes.
+minimum FAT32 volume size); the OS itself is about 2 MB.
 
 **Not supported:** 32-bit x86 (including tablets with 32-bit UEFI), BIOS/CSM-only machines, ARM
 and Apple Silicon, firmware without GOP, and Secure Boot with an unsigned image.
@@ -158,7 +158,8 @@ powering off the machine is checked against a dedicated right before the action.
 built-in interpreter with W^X page permissions, ASLR, relative relocations and a validated syscall
 ABI for memory and file I/O
 (with SMEP/SMAP when the CPU supports them); the `mind>` interpreter launches ELF programs with
-`run <file>` (`.elf` may be omitted) and waits for the result, so a crashed program or a non-zero exit
+`run <file>` (the `.mxe` extension may be omitted, and `.elf` files still load when named) and waits
+for the result, so a crashed program or a non-zero exit
 keeps the prompt, and provides `ls`, `cd`, `pwd`, `cat`, `write`, `edit`, `mkdir`, `rm`,
 `echo`, `info`, `about`, `keys`, `lang`, `theme`, `reboot`, `clear` and `exit`, shares
 the kernel's message catalogue, command table, column layout and colour styles, so `ls`, `uptime`,
@@ -184,33 +185,47 @@ What it already does:
 
 - reads GGUF v3 files — metadata, tensor table, byte-level BPE tokenizer with its pre-tokenizer,
   F32/F16/BF16/Q4_0/Q5_0/Q8_0/Q4_K/Q6_K tensors — through Mind OS's own FAT/exFAT/NTFS/USB stack;
-- maps the model into a Ring 3 process and borrows the tensor bytes from that mapping, so a loaded
-  model costs exactly its file size and no weights are copied;
+- maps the model into a Ring 3 process and borrows the tensor bytes from that mapping, so no
+  separate weight copy is allocated; memory use is the mapped file plus KV cache and runtime buffers;
 - runs the forward pass with AVX2/FMA kernels, including 8-bit integer kernels on modern CPUs for
   faster answers, an `sse4.1` tier for older CPUs and a scalar fallback, keeps a compact 16-bit KV
   cache sized from the free memory and samples with a repetition penalty;
 - keeps inference in a normal user process: the kernel never reads model weights and model data is
   never executed.
 
+Inference is single-threaded and CPU-only today: there is no GPU or NPU backend. The 0.5B model is
+a 379 MiB file and the 7B model is a 4.68 GB (4.36 GiB) file, mapped read-only with KV cache and
+runtime buffers added in RAM; the 7B model was tested on an 8 GB MacBook Pro Late 2011 and larger
+machines.
+
 Measured on my own machines, one core, the same model every time —
 [Qwen2.5-Coder-0.5B-Instruct Q4_K_M](https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF) (379 MiB):
 
 | Machine | Prefill | Generation |
 |---|---|---|
-| MSI B560M-A Pro, Core i5-11400 | 0.33 s | 29.6 tokens/s |
-| ASUS Prime B450M-A II, Ryzen 5 5500 | 0.31 s | 30.1 tokens/s |
-| ASUS Q505U, Core i5-8250U | 0.51 s | 19.3 tokens/s |
+| MSI B560M-A Pro, Core i5-11400 | 0.33 s | 31.1 tokens/s |
+| ASUS Prime B450M-A II, Ryzen 5 5500 | 0.30 s | 31.7 tokens/s |
+| ASUS Q505U, Core i5-8250U | 0.52 s | 19.8 tokens/s |
 
-These generation figures are from the 0.1.32 pre-release campaign build; the 1.0.0 release adds a
-faster 5-bit kernel for the 0.5B model (about 4% faster on the i5-11400 host in a same-session
-comparison) and grouped-KV attention with a 16-bit cache, vectorized AVX2/FMA kernels and fast
-softmax, which helps longer conversations.
+The table is the current Mind OS 1.0.1 series (2026-12-23); the 0.1.32 pre-release campaign and
+earlier battery-disconnected MacBook runs are kept as historical data in
+[`docs/MEASUREMENTS.md`](docs/MEASUREMENTS.md). The 1.0.0 release added the faster 5-bit kernel for
+0.5B and grouped-KV attention with a 16-bit cache, vectorized AVX2/FMA kernels and fast softmax;
+the 16-bit cache uses less KV memory on AVX2 processors, while the long-context speed effect is
+still under controlled measurement. These are single-author measurements, not peer-reviewed: each
+value is the mean of five runs after one warm-up on the named machine. Per-run values, protocol and
+limitations are in [`docs/MEASUREMENTS.md`](docs/MEASUREMENTS.md); raw machine logs are not included
+in the repository.
 
-With the same engine on Windows the host is equal or slightly faster on the Intel desktop and the
-laptop (30.10 vs 29.6 and 20.38 vs 19.32 tokens/s), while Mind OS is faster on the Ryzen (30.14 vs
-25.76 tokens/s). Against llama.cpp through Ollama on the same i5-11400 and one thread, Mind OS reaches
-89.0% on 0.5B (29.6 vs 33.25 tokens/s) and 81.7% on 7B (3.43 vs 4.20 tokens/s); the 7B model runs at
-3.90 tokens/s on the Ryzen. The protocol, raw runs and limits are in
+With the same engine on Windows the host is faster on the Q505U laptop (22.40/2.36 vs 19.78/2.18
+tokens/s on 0.5B/7B), mixed on the i5-11400 (31.20/3.35 vs 31.13/3.44; the Linux host leads at
+32.80/3.52), and slower on the Ryzen 5 5500 (30.17/3.52 vs 31.70/3.86; the Linux host gives
+29.86/3.38). Against llama.cpp through Ollama on the same i5-11400 and one thread, Mind OS reaches
+96.4% on 0.5B against Windows Ollama (31.13 vs 32.28 tokens/s) and 78.0% on 7B (3.44 vs 4.41);
+against Linux Ollama it reaches 83.9%/78.6%. On Q505U Mind OS reaches 88.8%/74.4% of Windows
+Ollama and 99.0%/93.6% of Linux Ollama; on Ryzen it reaches 102.8%/98.0% of Windows Ollama and
+95.5%/103.2% of Linux Ollama. On the MacBook Pro Late 2011, Mind OS reaches 5.02 tokens/s on 0.5B
+and 0.37 on 7B on the SSE4.1/float path. The protocol, raw runs and limits are in
 [`docs/MEASUREMENTS.md`](docs/MEASUREMENTS.md); multithreaded inference is the next step. The engine
 is also the research core of the project: Mind OS is meant to be AI-native, and an engine that
 lives inside the OS — with its own memory, filesystem and scheduler — is what makes that possible.
@@ -219,9 +234,10 @@ lives inside the OS — with its own memory, filesystem and scheduler — is wha
   <img src="docs/screenshots/chat-pc.jpg" width="82%" alt="Mind OS 1.0.0 running chat on a physical desktop at 30.9 tokens per second">
 </p>
 
-*Mind OS 1.0.0 on a physical desktop, a single-core run: `chat qwen.gguf -v -n 128` generated 128
-tokens in 4.14 s at 30.9 tokens/s. The five-run mean is in the table above. Multicore inference is
-planned for the next release.*
+*Mind OS 1.0.0 on a physical desktop, one single-core run: `chat qwen.gguf -v -n 128` generated 128
+tokens in 4.14 s at 30.9 tokens/s. This is one illustrative 1.0.0 run; the five-run Mind OS 1.0.1
+mean on the i5-11400 is 31.13 tokens/s in the table above. Multicore inference is planned for the
+next release.*
 
 ## Supported models
 
@@ -234,7 +250,7 @@ MindLM runs single-file GGUF v3 models with these requirements:
 | Tensor types | F32, F16, BF16, Q4_0, Q5_0, Q8_0, Q4_K, Q6_K |
 | Container | one GGUF v3 file; split models are not supported |
 
-Tested models: [Qwen2.5-Coder-0.5B-Instruct Q4_K_M](https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF) (379 MiB) and [Qwen2.5-Coder-7B-Instruct Q4_K_M](https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF) (4.7 GiB). The `gguf` and `gguf <file> scan` commands inspect any valid GGUF file, while `model` and `chat` require the supported architecture, tokenizer and tensor types.
+Tested models: [Qwen2.5-Coder-0.5B-Instruct Q4_K_M](https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF) (379 MiB) and [Qwen2.5-Coder-7B-Instruct Q4_K_M](https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF) (4.68 GB / 4.36 GiB). The `gguf` and `gguf <file> scan` commands inspect any valid GGUF file, while `model` and `chat` require the supported architecture, tokenizer and tensor types.
 
 Not supported: MoE, SSM, hybrid or other architectures (for example `qwen4exp`), other tokenizer
 pre-tokenizers (for example `qwen4`), and split GGUF files. Such files are rejected before their
@@ -274,10 +290,15 @@ makes risky parts of the code explicit and controlled.
 ## Try it in two minutes (no toolchain required)
 
 To **run** the system you only need a USB stick and a PC. Any FAT32 stick will do; installing Rust,
-Python or QEMU is not required.
+Python or QEMU is not required. Mind OS has no network stack and makes no network connections;
+everything runs offline. The ready-made USB image on the Releases page currently belongs to the
+archived 1.0.0 release; the 1.0.1 source and measurements are in the repository and will be
+archived with the next release.
 
-1. Download `mindos_usb.img` from the [Releases](../../releases) page.
-2. Write it to a USB stick with **Rufus** or **Etcher** (choose "write image", not "copy file").
+1. Download `mindos_usb.img` and `SHA256SUMS.txt` from the [Releases](../../releases) page and
+   verify the image checksum.
+2. Write the image to a **spare** USB stick with **Rufus** or **Etcher** (choose "write image", not
+   "copy file"). Mind OS writes `MINDOS.LOG` and `BOOT.LOG` to the volume it boots from.
 3. Reboot, open the firmware boot menu (F12 / F11 / F8 / Esc — depends on the board) and pick
    the entry marked **`UEFI:`** followed by your stick's name.
 
@@ -351,7 +372,7 @@ overwritten by accident.
 python run.py
 ```
 
-An interactive menu with environment checks. Direct flags:
+An interactive menu with environment checks. With a FAT32 stick plugged in, choose menu item `9` to build the project and write `EFI\BOOT\BOOTX64.EFI` and the user programs `APPS\*.MXE` to the stick. Press Enter at the drive prompt to let the script find the single removable FAT32 stick automatically. Direct flags:
 
 ```powershell
 python run.py --status  # environment diagnostics (Rust, QEMU, OVMF)
@@ -360,7 +381,7 @@ python run.py --check   # syntax check
 python run.py --test    # automated headless boot test in QEMU
 python run.py --run     # build and run in a QEMU window
 python run.py --dist    # USB distribution: folder for a stick + image for Rufus/Etcher
-python run.py --usb     # build + copy the image to a plugged-in FAT32 stick
+python run.py --usb     # build + write BOOTX64.EFI and APPS programs to a plugged-in FAT32 stick
 python run.py --clean   # clean the target directory
 ```
 
@@ -372,8 +393,8 @@ cargo build --release --target x86_64-unknown-uefi
 ```
 
 Quick developer loop: plug in a FAT32 stick and run `python run.py --usb`. The script builds
-first and copies the fresh image only after a successful build (auto-detect, or explicitly:
-`python run.py --usb H:`).
+first and after a successful build copies the fresh `EFI\BOOT\BOOTX64.EFI` and the `APPS\*.MXE`
+user programs to the stick (auto-detect, or explicitly: `python run.py --usb H:`).
 
 > Only `EFI\BOOT\BOOTX64.EFI` is required to boot; the demo files from `--dist` are optional.
 
@@ -385,16 +406,16 @@ stage — and that is exactly where the project needs help.
 | Platform | Verified |
 |---|---|
 | QEMU/OVMF | ✅ primary bench: disks, FAT, USB, UI |
-| ASUS Q505U (laptop) | ✅ boot, xHCI, USB stick, USB keyboard and mouse, I2C HID touchpad, NVMe; runs the Qwen2.5-Coder-0.5B chat at ~19.3 tokens/s and verifies the 379 MiB model with CRC-32 |
-| MacBook Pro Late 2011, Core i7-2760QM | ✅ boot, graphics, log, built-in keyboard and trackpad; shell, Ring 3 programs, editor and file creation work; runs the Qwen2.5-Coder-0.5B chat on the SSE4.1/float path at ~1.0 tokens/s (one run) |
-| MSI B560M-A Pro, Core i5-11400 | ✅ boot, keyboard, mouse, `chat` inference at ~30 tokens/s on 0.5B and ~3.4 tokens/s on 7B |
-| ASUS Prime B450M-A II, Ryzen 5 5500 | ✅ boot, keyboard, mouse, USB stick, `chat` inference at ~30 tokens/s on 0.5B and ~3.9 tokens/s on 7B, log written to disk |
+| ASUS Q505U (laptop) | ✅ boot, xHCI, USB stick, USB keyboard and mouse, I2C HID touchpad, NVMe; runs the Qwen2.5-Coder-0.5B chat at ~19.8 tokens/s and 7B at ~2.2 tokens/s, and verifies the 379 MiB model with CRC-32 |
+| MacBook Pro Late 2011, Core i7-2760QM | ✅ boot, graphics, log, built-in keyboard and trackpad; shell, Ring 3 programs, editor and file creation work; runs the Qwen2.5-Coder-0.5B chat at ~5.0 tokens/s and 7B at ~0.37 tokens/s on the SSE4.1/float path (Linux host ~6.0 and ~0.45 tokens/s) |
+| MSI B560M-A Pro, Core i5-11400 | ✅ boot, keyboard, mouse, `chat` inference at ~31 tokens/s on 0.5B and ~3.4 tokens/s on 7B |
+| ASUS Prime B450M-A II, Ryzen 5 5500 | ✅ boot, keyboard, mouse, USB stick, `chat` inference at ~31.7 tokens/s on 0.5B and ~3.9 tokens/s on 7B, log written to disk |
 
 On the MacBook there is no PS/2 controller at all, so input goes entirely through the USB stack.
 
-`bench 256` measured 789 MiB/s on the laptop's `PM951` NVMe — the drive's own practical read speed,
-not a driver limit. USB sticks remain the slow path (about 6–11 MiB/s), which is why a
-flash-to-flash copy of a 379 MB model settles at 3 MB/s.
+`bench 256` measured 789 MiB/s on the laptop's `PM951` NVMe in one single run — the drive's own
+practical read speed, not a driver limit. USB sticks remain the slow path, which is why a
+flash-to-flash copy of a 379 MB model settles at about 3 MB/s.
 
 This device list is deliberately narrow — it contains only what has actually been tested.
 
@@ -469,7 +490,8 @@ EHCI, xHCI) share one state and one keymap, so any compliant keyboard behaves th
   directly in the transcript. While an answer is generated only Esc is accepted: the first Esc
   stops it, the second ends the chat with a short goodbye. `chat qwen -v` adds a muted
   tokens-per-second line under each answer; `-n N` stops the answer at N new tokens and `--ids`
-  (or `-i`) prints the generated token ids on a separate `ids` line.
+  (or `-i`) prints the generated token ids on a separate `ids` line. `--log <file>` (or `-l <file>`)
+  saves each turn's text, speed, context and token ids to a file on the boot drive.
 - The parser and the shared `mindlm-core` crate are `no_std` and vendored under `vendor/`.
   The engine is MindLM, written from scratch for this OS — see the MindLM section above.
   Inference runs only in Ring 3; the kernel never reads model weights.
@@ -477,13 +499,14 @@ EHCI, xHCI) share one state and one keymap, so any compliant keyboard behaves th
   mapping, so loading copies no weights; `chat` refuses a model that cannot fit in RAM before
   reading it, and the conversation length is derived from the memory that is actually free.
 - Tested models: Qwen2.5-Coder-0.5B-Instruct Q4_K_M (379 MiB) and Qwen2.5-Coder-7B-Instruct
-  Q4_K_M (4.7 GiB). Reports about other compatible GGUF models are welcome.
+  Q4_K_M (4.68 GB / 4.36 GiB). Reports about other compatible GGUF models are welcome.
 
 ### USB
 
 - UHCI, OHCI, EHCI and xHCI controllers: USB 1.1, 2.0 and 3.x, port power, FS/LS transfer from
   EHCI to UHCI/OHCI companions, legacy handoff from firmware, and hubs, including nested ones.
-- USB keyboard and mouse in boot protocol: cursor movement, selection, buttons, wheel.
+- USB HID keyboard in boot protocol and mice in report protocol with a boot-protocol fallback:
+  cursor movement, selection, buttons, wheel.
 - USB mass storage (BOT/SCSI): reading from and writing to flash drives.
 - Hot-plug on root ports and hubs: devices attach and detach without a reboot, a removed stick
   disappears from `drives` and comes back under the same letter; `usb` prints the live controller,
@@ -535,7 +558,9 @@ EHCI, xHCI) share one state and one keymap, so any compliant keyboard behaves th
   `int3` deliberately raises a breakpoint exception, so you can watch the kernel catch it and keep
   running.
 - The recovery console pages long output such as `log`, `usb`, `help` and `drives`
-  (`SPACE`/`ENTER` — next page, `Esc`/`Q` — quit); the user shell prints `cat` output directly.
+  (`SPACE`/`ENTER` - next page, `Esc`/`Q` - quit), and the same pager serves `cat`/`read` in both
+  the recovery console and the Ring 3 shell. The mouse wheel scrolls back and forward through
+  loaded pages and loads the next page at the bottom.
 - In the recovery console, `Ctrl+C` copies the mouse selection, otherwise the whole output of the
   last command; inside the pager it copies the entire buffer, not just the visible page. `Ctrl+V`
   pastes into the editor or inserts a single-line command; multi-line text shows a hint to use the
@@ -594,7 +619,7 @@ with the contribution in [CREDITS.md](CREDITS.md) and in the `about` command.
 - The vision: [English](docs/mind-os-vision-en.md), [Українська](docs/mind-os-vision-uk.md) — the direction and what it requires.
 - [docs/INTERNALS.md](docs/INTERNALS.md) — architecture, modules, and how to build and read a log from real hardware.
 - [docs/DESIGN.md](docs/DESIGN.md) — the official palette, background and header frame.
-- [docs/PAPER.md](docs/PAPER.md) — the technical report: design and single-core evaluation of the integrated inference runtime.
+- [docs/PAPER.md](docs/PAPER.md) — the technical report: design and single-core evaluation of the integrated LLM inference engine.
 - [docs/MEASUREMENTS.md](docs/MEASUREMENTS.md) — measurement protocol, raw results, machines and limits.
 - [docs/REPRODUCE.md](docs/REPRODUCE.md) — how to build, run and reproduce every published number.
 - [docs/concepts/](docs/concepts/) — UI studies marked as concepts.
@@ -627,7 +652,7 @@ Linux, Windows or other OS underneath.
 4. This README — what it needs, how to run it, and what has been proven on real hardware.
 5. [docs/INTERNALS.md](docs/INTERNALS.md) — architecture and modules for a technical audience.
 6. [docs/PAPER.md](docs/PAPER.md) — the technical report: design and single-core evaluation of the
-   integrated inference runtime.
+   integrated LLM inference engine.
 7. [CITATION.cff](CITATION.cff) — how to cite the project.
 
 **Facts that are easy to get wrong.** Mind OS is not a Linux distribution and does not use one; it is

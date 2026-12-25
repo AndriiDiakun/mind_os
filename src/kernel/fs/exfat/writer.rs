@@ -3,7 +3,7 @@ use crate::kernel::drivers::block::BlockDevice;
 use crate::kernel::fs::entry::NodeId;
 use crate::kernel::fs::volume::FileWriter;
 use crate::kernel::fs::FsError;
-use super::clusters::cluster_size;
+use super::clusters::{cluster_size, MAX_STREAM_CLUSTERS};
 use super::bitmap::Bitmap;
 use super::dir::{self, EntryPos, EntrySet};
 use super::entry::{self, ATTR_ARCHIVE};
@@ -268,7 +268,7 @@ impl FileWriter for ExFatWriter {
             .checked_add(buf.len() as u64)
             .ok_or(FsError::NoSpace)?;
         let needed = end.div_ceil(cluster_bytes);
-        if needed > self.layout.cluster_count as u64 {
+        if needed > self.layout.cluster_count as u64 || needed > MAX_STREAM_CLUSTERS {
             return Err(FsError::NoSpace);
         }
         self.extend(drive, needed as u32)?;
@@ -326,7 +326,7 @@ impl FileWriter for ExFatWriter {
             return Err(FsError::WriteError);
         }
         let needed = size.div_ceil(cluster_size(&self.layout));
-        if needed > self.layout.cluster_count as u64 {
+        if needed > self.layout.cluster_count as u64 || needed > MAX_STREAM_CLUSTERS {
             return Err(FsError::NoSpace);
         }
         self.extend(drive, needed as u32)?;
@@ -373,7 +373,7 @@ fn existing_chain(
         return Ok((Chain::empty(), 0));
     }
     let count = set.data_len.div_ceil(cluster_size(&fs.layout));
-    if count == 0 || count > fs.layout.cluster_count as u64 {
+    if count == 0 || count > fs.layout.cluster_count as u64 || count > MAX_STREAM_CLUSTERS {
         return Err(FsError::Corrupt);
     }
     let count = count as u32;

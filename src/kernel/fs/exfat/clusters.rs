@@ -8,6 +8,7 @@ use super::stream::Stream;
 use super::ExFat;
 
 const MAX_DIR_BYTES: u64 = 256 * 1024 * 1024;
+pub(crate) const MAX_STREAM_CLUSTERS: u64 = 262_144;
 
 pub(crate) struct Allocation {
     pub clusters: Vec<u32>,
@@ -26,19 +27,46 @@ pub(crate) fn stream_clusters(
     if stream.first_cluster < 2 || stream.data_len == 0 {
         return Ok(Vec::new());
     }
+    if !fs.layout.valid_cluster(stream.first_cluster) {
+        return Err(FsError::Corrupt);
+    }
+    let cluster_size = cluster_size(&fs.layout);
+    if cluster_size == 0 {
+        return Err(FsError::Corrupt);
+    }
+    let capacity_clusters = fs.layout.cluster_count as u64;
     let count = if stream.data_len == u64::MAX {
-        MAX_DIR_BYTES.div_ceil(cluster_size(&fs.layout)).max(1)
+        MAX_DIR_BYTES
+            .div_ceil(cluster_size)
+            .min(capacity_clusters)
+            .min(MAX_STREAM_CLUSTERS)
     } else {
-        stream.data_len.div_ceil(cluster_size(&fs.layout))
+        let requested = stream.data_len.div_ceil(cluster_size);
+        if requested > capacity_clusters {
+            return Err(FsError::Corrupt);
+        }
+        if requested > MAX_STREAM_CLUSTERS {
+            return Err(FsError::UnsupportedFeature);
+        }
+        requested
     };
+    if count == 0 {
+        return Ok(Vec::new());
+    }
     if stream.no_fat_chain {
-        let mut clusters = Vec::with_capacity(count as usize);
+        let last = (stream.first_cluster as u64)
+            .checked_add(count - 1)
+            .ok_or(FsError::Corrupt)?;
+        if last > fs.layout.last_cluster() as u64 {
+            return Err(FsError::Corrupt);
+        }
+        let amount = usize::try_from(count).map_err(|_| FsError::Corrupt)?;
+        let mut clusters = Vec::new();
+        clusters
+            .try_reserve_exact(amount)
+            .map_err(|_| FsError::NoSpace)?;
         for index in 0..count {
-            let cluster = stream.first_cluster as u64 + index;
-            if cluster > fs.layout.last_cluster() as u64 {
-                return Err(FsError::Corrupt);
-            }
-            clusters.push(cluster as u32);
+            clusters.push(stream.first_cluster + index as u32);
         }
         return Ok(clusters);
     }
@@ -89,7 +117,9 @@ pub(crate) fn finalize_chain(
     if clusters.is_empty() {
         return Ok(false);
     }
-    let contiguous = clusters.windows(2).all(|pair| pair[1] == pair[0] + 1);
+    let contiguous = clusters
+        .windows(2)
+        .all(|pair| pair[0].checked_add(1) == Some(pair[1]));
     if contiguous {
         return Ok(true);
     }
@@ -117,8 +147,11 @@ pub(crate) fn extend_dir(
     stream: Stream,
 ) -> Result<Stream, FsError> {
     let size = cluster_size(&fs.layout);
-    if stream.data_len != u64::MAX && stream.data_len + size > MAX_DIR_BYTES {
-        return Err(FsError::NoSpace);
+    if stream.data_len != u64::MAX {
+        let data_len = stream.data_len.checked_add(size).ok_or(FsError::Corrupt)?;
+        if data_len > MAX_DIR_BYTES || data_len > fs.layout.capacity_bytes() {
+            return Err(FsError::NoSpace);
+        }
     }
     let clusters = stream_clusters(fs, drive, stream)?;
     let last = *clusters.last().ok_or(FsError::Corrupt)?;
@@ -129,7 +162,7 @@ pub(crate) fn extend_dir(
         return Err(FsError::NoSpace);
     };
     let cluster = extra.remove(0);
-    let contiguous = stream.no_fat_chain && cluster == last + 1;
+    let contiguous = stream.no_fat_chain && cluster == last.checked_add(1).ok_or(FsError::Corrupt)?;
     if !contiguous {
         for pair in clusters.windows(2) {
             fat::write(drive, &fs.layout, pair[0], pair[1])?;
@@ -141,7 +174,7 @@ pub(crate) fn extend_dir(
     let data_len = if stream.data_len == u64::MAX {
         u64::MAX
     } else {
-        stream.data_len + size
+        stream.data_len.checked_add(size).ok_or(FsError::Corrupt)?
     };
     Ok(Stream {
         first_cluster: stream.first_cluster,

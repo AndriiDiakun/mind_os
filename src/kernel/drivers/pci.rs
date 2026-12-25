@@ -255,21 +255,34 @@ fn probe_ahci(bus: u8, device: u8, function: u8) -> Option<AhciController> {
     }
     let bar = read_bar(bus, device, function, 0x24);
     let mut abar = if bar.is_io { 0 } else { bar.address };
-    ensure_mmio(abar);
+    let mut appeared = false;
     if abar == 0 {
         ensure_memory_decode(bus, device, function);
         let recheck = read_bar(bus, device, function, 0x24);
         abar = if recheck.is_io { 0 } else { recheck.address };
-        ensure_mmio(abar);
-        if abar == 0 {
-            bootlog::log(&alloc::format!(
-                "PCI: AHCI {}:{:02X}.{} has no ABAR\n",
-                bus,
-                device,
-                function
-            ));
-            return None;
-        }
+        appeared = abar != 0;
+    }
+    if abar == 0 {
+        bootlog::log(&alloc::format!(
+            "PCI: AHCI {}:{:02X}.{} has no ABAR\n",
+            bus,
+            device,
+            function
+        ));
+        return None;
+    }
+    if !ensure_mmio(abar) {
+        bootlog::log(&alloc::format!(
+            "PCI: AHCI {}:{:02X}.{} ABAR {:#x} cannot be mapped\n",
+            bus,
+            device,
+            function,
+            abar
+        ));
+        return None;
+    }
+    ensure_memory_decode(bus, device, function);
+    if appeared {
         bootlog::log(&alloc::format!(
             "PCI: AHCI {}:{:02X}.{} ABAR appeared after enabling memory decode ({:#x})\n",
             bus,
@@ -277,16 +290,15 @@ fn probe_ahci(bus: u8, device: u8, function: u8) -> Option<AhciController> {
             function,
             abar
         ));
-        return Some(AhciController { bus, device, function, abar });
+    } else {
+        bootlog::log(&alloc::format!(
+            "PCI: AHCI controller {}:{:02X}.{}, ABAR {:#x}\n",
+            bus,
+            device,
+            function,
+            abar
+        ));
     }
-    ensure_memory_decode(bus, device, function);
-    bootlog::log(&alloc::format!(
-        "PCI: AHCI controller {}:{:02X}.{}, ABAR {:#x}\n",
-        bus,
-        device,
-        function,
-        abar
-    ));
     Some(AhciController { bus, device, function, abar })
 }
 
@@ -297,11 +309,20 @@ struct Bar {
 }
 
 impl Bar {
-    fn ensure_mapped(self) -> u64 {
-        if !self.is_io {
-            ensure_mmio(self.address);
+    fn ensure_mapped(self) -> Option<u64> {
+        if self.is_io || ensure_mmio(self.address) {
+            Some(self.address)
+        } else {
+            None
         }
-        self.address
+    }
+
+    fn ensure_memory_mapped(self) -> Option<u64> {
+        if self.is_io {
+            None
+        } else {
+            self.ensure_mapped()
+        }
     }
 }
 
@@ -316,10 +337,9 @@ fn read_bar(bus: u8, device: u8, function: u8, offset: u8) -> Bar {
     Bar { address, is_io }
 }
 
-fn ensure_mmio(base: u64) {
-    if base != 0 {
-        paging::ensure_device_range(base, paging::layout::MMIO_ENSURE_BYTES);
-    }
+fn ensure_mmio(base: u64) -> bool {
+    base != 0
+        && paging::ensure_device_range(base, paging::layout::MMIO_ENSURE_BYTES)
 }
 
 fn probe_nvme(bus: u8, device: u8, function: u8) -> Option<NvmeController> {
@@ -346,7 +366,15 @@ fn probe_nvme(bus: u8, device: u8, function: u8) -> Option<NvmeController> {
             ));
             return None;
         }
-        let bar0 = recheck.ensure_mapped();
+        let Some(bar0) = recheck.ensure_memory_mapped() else {
+            bootlog::log(&alloc::format!(
+                "PCI: NVMe {}:{:02X}.{} BAR cannot be mapped\n",
+                bus,
+                device,
+                function
+            ));
+            return None;
+        };
         bootlog::log(&alloc::format!(
             "PCI: NVMe {}:{:02X}.{} BAR appeared after enabling memory decode ({:#x})\n",
             bus,
@@ -357,7 +385,15 @@ fn probe_nvme(bus: u8, device: u8, function: u8) -> Option<NvmeController> {
         return Some(NvmeController { bus, device, function, bar0 });
     }
     ensure_memory_decode(bus, device, function);
-    let bar0 = bar0.ensure_mapped();
+    let Some(bar0) = bar0.ensure_memory_mapped() else {
+        bootlog::log(&alloc::format!(
+            "PCI: NVMe {}:{:02X}.{} BAR cannot be mapped\n",
+            bus,
+            device,
+            function
+        ));
+        return None;
+    };
     bootlog::log(&alloc::format!(
         "PCI: NVMe controller {}:{:02X}.{}, BAR {:#x}\n",
         bus,
@@ -431,7 +467,21 @@ fn probe_usb(bus: u8, device: u8, function: u8) -> Option<UsbController> {
             ));
             return None;
         }
-        let base = recheck.ensure_mapped();
+        let mapped = if kind == UsbKind::Uhci {
+            recheck.ensure_mapped()
+        } else {
+            recheck.ensure_memory_mapped()
+        };
+        let Some(base) = mapped else {
+            bootlog::log(&alloc::format!(
+                "USB: {} {}:{:02X}.{} BAR cannot be mapped\n",
+                kind.name(),
+                bus,
+                device,
+                function
+            ));
+            return None;
+        };
         bootlog::log(&alloc::format!(
             "USB: {} {}:{:02X}.{} BAR appeared after enabling memory decode ({:#x})\n",
             kind.name(),
@@ -446,7 +496,21 @@ fn probe_usb(bus: u8, device: u8, function: u8) -> Option<UsbController> {
     if kind == UsbKind::Uhci {
         ensure_io_decode(bus, device, function);
     }
-    let base = bar.ensure_mapped();
+    let mapped = if kind == UsbKind::Uhci {
+        bar.ensure_mapped()
+    } else {
+        bar.ensure_memory_mapped()
+    };
+    let Some(base) = mapped else {
+        bootlog::log(&alloc::format!(
+            "USB: {} {}:{:02X}.{} BAR cannot be mapped\n",
+            kind.name(),
+            bus,
+            device,
+            function
+        ));
+        return None;
+    };
     let command = read_config_u16(bus, device, function, CMD_REGISTER);
     bootlog::log(&alloc::format!(
         "PCI: USB {} {}:{:02X}.{} command {:#06x}\n",
@@ -647,7 +711,15 @@ fn probe_i2c(
             return None;
         }
     }
-    let bar = bar.ensure_mapped();
+    let Some(bar) = bar.ensure_memory_mapped() else {
+        bootlog::log(&alloc::format!(
+            "I2C: {}:{:02X}.{} BAR cannot be mapped\n",
+            bus,
+            device,
+            function
+        ));
+        return None;
+    };
     progress();
     ensure_memory_decode(bus, device, function);
     ensure_d0(bus, device, function);

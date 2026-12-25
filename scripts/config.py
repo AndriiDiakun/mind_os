@@ -4,14 +4,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 USER_PROGRAMS = (
-    ("SMOKE.ELF", "user_program"),
-    ("FAULT.ELF", "fault_program"),
-    ("HELLO.ELF", "hello_program"),
-    ("SESSION.ELF", "session_program"),
-    ("INIT.ELF", "init_program"),
-    ("SHELL.ELF", "shell_program"),
-    ("CHAT.ELF", "chat_program"),
+    ("SMOKE.MXE", "user_program"),
+    ("FAULT.MXE", "fault_program"),
+    ("HELLO.MXE", "hello_program"),
+    ("SESSION.MXE", "session_program"),
+    ("INIT.MXE", "init_program"),
+    ("SHELL.MXE", "shell_program"),
+    ("CHAT.MXE", "chat_program"),
 )
+
+APPS_DIR = "APPS"
 
 
 @dataclass(frozen=True)

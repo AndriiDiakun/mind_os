@@ -17,14 +17,14 @@ dependencies = [
 
 [[package]]
 name = "mindos-common"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "mindlm-core",
 ]
 
 [[package]]
 name = "mindos-user"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "mindlm-core",
  "mindos-common",

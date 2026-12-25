@@ -686,6 +686,18 @@ mod tests {
     }
 
     #[test]
+    fn decodes_mouse_wheel() {
+        let set = parse(MOUSE_DESCRIPTOR);
+        let mut state = PointerState::new();
+        let up = set.decode(&[0, 0, 0, 1], 1920, 1080, &mut state);
+        assert_eq!((up.dx, up.dy, up.wheel), (0, 0, 1));
+        assert!(up.moved);
+        let down = set.decode(&[0, 0, 0, (-1i8) as u8], 1920, 1080, &mut state);
+        assert_eq!((down.dx, down.dy, down.wheel), (0, 0, -1));
+        assert!(down.moved);
+    }
+
+    #[test]
     fn decodes_absolute_touchpad_without_jumps() {
         let set = parse(TOUCHPAD_DESCRIPTOR);
         assert_eq!(set.layouts().len(), 1);

@@ -126,6 +126,8 @@ pub enum Msg {
     EmptyDir,
     UsageCat,
     EmptyFile,
+    BinaryPrefix,
+    BytesSuffix,
     CatHeaderPrefix,
     PagerHint,
     PagerEnd,
@@ -381,6 +383,7 @@ pub enum Msg {
     ChatContextUsed,
     ChatContextFull,
     ChatReset,
+    ChatLogFailed,
     HelpChat,
     UsageChat,
 }
@@ -1235,6 +1238,20 @@ pub fn text(msg: Msg, lang: Lang) -> &'static str {
                 "(файл порожній)"
             } else {
                 "(file is empty)"
+            }
+        }
+        Msg::BinaryPrefix => {
+            if uk {
+                "[Бінарний файл] Розмір: "
+            } else {
+                "[Binary file] Size: "
+            }
+        }
+        Msg::BytesSuffix => {
+            if uk {
+                " байт"
+            } else {
+                " bytes"
             }
         }
         Msg::CatHeaderPrefix => {
@@ -3010,18 +3027,25 @@ pub fn text(msg: Msg, lang: Lang) -> &'static str {
                 "Conversation cleared."
             }
         }
+        Msg::ChatLogFailed => {
+            if uk {
+                "Не вдалося відкрити або записати лог чату"
+            } else {
+                "Could not open or write the chat log"
+            }
+        }
         Msg::HelpChat => {
             if uk {
-                "запустити локальну модель (chat <модель>)"
+                "запустити локальну модель (chat <модель> [--log <файл>])"
             } else {
-                "run a local model (chat <model>)"
+                "run a local model (chat <model> [--log <file>])"
             }
         }
         Msg::UsageChat => {
             if uk {
-                "використання: chat <модель>"
+                "використання: chat <модель> [--log <файл>]"
             } else {
-                "usage: chat <model>"
+                "usage: chat <model> [--log <file>]"
             }
         }
     }
@@ -3097,6 +3121,8 @@ mod tests {
             Msg::EmptyDir,
             Msg::PagerHint,
             Msg::PagerEnd,
+            Msg::BinaryPrefix,
+            Msg::BytesSuffix,
             Msg::CatHeaderPrefix,
         ];
         for msg in messages {

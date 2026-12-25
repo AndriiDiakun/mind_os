@@ -42,6 +42,7 @@ pub const SYS_SAVELOG: u64 = 41;
 pub const SYS_RESERVE: u64 = 42;
 pub const SYS_AVAIL: u64 = 43;
 pub const SYS_THEME: u64 = 44;
+pub const SYS_PAGER: u64 = 45;
 
 pub const INFO_DRIVES: u64 = 0;
 pub const INFO_MEM: u64 = 1;
@@ -157,7 +158,7 @@ mod tests {
         SYS_DRIVE, SYS_RMDIR, SYS_EXEC, SYS_GETPID, SYS_SPAWN, SYS_WAIT, EXIT_FAULT_BASE,
         SYS_CAP_DROP, SYS_CAP_GET, EPERM, SYS_EDIT, SYS_LSEEK, SYS_PROGRESS, SYS_MMAP_FILE, SYS_MAP_FILL,
         SYS_ARGS, SYS_PROMPT,
-        SYS_BUSY, SYS_CANCEL, SYS_AVAIL, SYS_THEME,
+        SYS_BUSY, SYS_CANCEL, SYS_AVAIL, SYS_THEME, SYS_PAGER,
     };
 
     #[test]
@@ -199,6 +200,7 @@ mod tests {
         assert_eq!(SYS_CANCEL, 40);
         assert_eq!(SYS_AVAIL, 43);
         assert_eq!(SYS_THEME, 44);
+        assert_eq!(SYS_PAGER, 45);
         assert_eq!(EXIT_FAULT_BASE, 0x100);
     }
 

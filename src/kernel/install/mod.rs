@@ -146,15 +146,16 @@ fn read_image(vfs: &VfsManager, boot_info: &BootInfo) -> Result<Vec<u8>, Install
         _ => FatFs::open(drive).map_err(InstallError::Fs)?,
     };
     let path = boot_info.image_path.replace('/', "\\");
+    let limit = MAX_IMAGE_BYTES as u64;
     let image = fs
-        .read_file_path(drive, &path)
-        .or_else(|_| fs.read_file_path(drive, FALLBACK_IMAGE))
-        .map_err(InstallError::Fs)?;
+        .read_file_path_limited(drive, &path, limit)
+        .or_else(|_| fs.read_file_path_limited(drive, FALLBACK_IMAGE, limit))
+        .map_err(|err| match err {
+            FsError::BufferTooSmall => InstallError::ImageTooLarge,
+            other => InstallError::Fs(other),
+        })?;
     if image.is_empty() {
         return Err(InstallError::ImageMissing);
-    }
-    if image.len() > MAX_IMAGE_BYTES {
-        return Err(InstallError::ImageTooLarge);
     }
     Ok(image)
 }
@@ -204,7 +205,7 @@ fn install(
     if let Err(err) = fs.write_file_path(drive, boot_entry::ENTRY_PATH, image) {
         return error(err_text(err));
     }
-    match fs.read_file_path(drive, boot_entry::ENTRY_PATH) {
+    match fs.read_file_path_limited(drive, boot_entry::ENTRY_PATH, MAX_IMAGE_BYTES as u64) {
         Ok(copy) if copy == image => {}
         _ => return error(tr(Msg::InstallVerifyFailed)),
     }

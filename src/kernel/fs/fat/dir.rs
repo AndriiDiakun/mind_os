@@ -6,6 +6,8 @@ use super::{DirSlot, FatFile, FatFs, LocatedEntry, DIR_FREE_MARK, DIR_READAHEAD}
 
 pub(crate) const LFN_UNIT_OFFSETS: [usize; 13] = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
 const LFN_MAX_UNITS: usize = 260;
+const MAX_DIR_ENTRIES: usize = 4096;
+const MAX_DIR_ENTRY_BYTES: usize = 256 * 1024;
 
 pub(crate) struct LfnAssembler {
     units: [u16; LFN_MAX_UNITS],
@@ -178,6 +180,7 @@ impl FatFs {
         let mut files = Vec::new();
         let mut lfn = LfnAssembler::new();
         let mut buf: Vec<u8> = Vec::new();
+        let mut name_bytes = 0usize;
 
         if !self.is_fat32 && cluster == 0 {
             let root_sectors = (self.root_entries * 32 + 511) / 512;
@@ -189,7 +192,7 @@ impl FatFs {
                 drive.read_sectors(self.root_dir_lba + s, run, &mut buf)?;
                 for (index, chunk) in buf.chunks_exact(512).enumerate() {
                     let lba = self.root_dir_lba + s + index as u32;
-                    if !self.parse_sector_entries(chunk, lba, &mut files, &mut lfn) {
+                    if !self.parse_sector_entries(chunk, lba, &mut files, &mut lfn, &mut name_bytes) {
                         return Ok(files);
                     }
                 }
@@ -199,9 +202,18 @@ impl FatFs {
         }
 
         let mut cur_cluster = if cluster == 0 { self.root_cluster } else { cluster };
+        if !self.valid_cluster(cur_cluster) {
+            return Err(FsError::Corrupt);
+        }
+        let mut power = 1u32;
+        let mut lam = 0u32;
+        let mut tortoise = cur_cluster;
 
-        while cur_cluster >= 2 {
-            let base = self.cluster_to_lba(cur_cluster);
+        loop {
+            if !self.valid_cluster(cur_cluster) {
+                return Err(FsError::Corrupt);
+            }
+            let base = self.cluster_to_lba(cur_cluster)?;
             let mut s = 0;
             while s < self.sectors_per_cluster {
                 let run = (self.sectors_per_cluster - s).min(DIR_READAHEAD);
@@ -210,16 +222,31 @@ impl FatFs {
                 drive.read_sectors(base + s, run, &mut buf)?;
                 for (index, chunk) in buf.chunks_exact(512).enumerate() {
                     let lba = base + s + index as u32;
-                    if !self.parse_sector_entries(chunk, lba, &mut files, &mut lfn) {
+                    if !self.parse_sector_entries(chunk, lba, &mut files, &mut lfn, &mut name_bytes) {
                         return Ok(files);
                     }
                 }
                 s += run;
             }
-            cur_cluster = match self.next_cluster(drive, cur_cluster)? {
-                Some(next) => next,
-                None => break,
+            if files.len() >= MAX_DIR_ENTRIES {
+                return Err(FsError::BufferTooSmall);
+            }
+            let Some(next) = self.next_cluster(drive, cur_cluster)? else {
+                break;
             };
+            if !self.valid_cluster(next) {
+                return Err(FsError::Corrupt);
+            }
+            cur_cluster = next;
+            lam += 1;
+            if cur_cluster == tortoise {
+                return Err(FsError::Corrupt);
+            }
+            if lam == power {
+                tortoise = cur_cluster;
+                power = power.saturating_mul(2);
+                lam = 0;
+            }
         }
 
         Ok(files)
@@ -262,9 +289,19 @@ impl FatFs {
         }
 
         let mut cur = if cluster == 0 { self.root_cluster } else { cluster };
+        if !self.valid_cluster(cur) {
+            return Err(FsError::Corrupt);
+        }
+        let mut power = 1u32;
+        let mut lam = 0u32;
+        let mut tortoise = cur;
         loop {
+            if !self.valid_cluster(cur) {
+                return Err(FsError::Corrupt);
+            }
+            let base = self.cluster_to_lba(cur)?;
             for s in 0..self.sectors_per_cluster {
-                let lba = self.cluster_to_lba(cur) + s;
+                let lba = base + s;
                 let mut buf = [0u8; 512];
                 drive.read_sector(lba, &mut buf)?;
                 if collect_free_slots(&buf, lba, count, &mut slots) {
@@ -272,7 +309,21 @@ impl FatFs {
                 }
             }
             match self.next_cluster(drive, cur)? {
-                Some(next) => cur = next,
+                Some(next) => {
+                    if !self.valid_cluster(next) {
+                        return Err(FsError::Corrupt);
+                    }
+                    cur = next;
+                    lam += 1;
+                    if cur == tortoise {
+                        return Err(FsError::Corrupt);
+                    }
+                    if lam == power {
+                        tortoise = cur;
+                        power = power.saturating_mul(2);
+                        lam = 0;
+                    }
+                }
                 None => {
                     let Some(new) = self.take_free_cluster(drive)? else {
                         return Ok(None);
@@ -280,11 +331,15 @@ impl FatFs {
                     self.write_fat_entry(drive, cur, new)?;
                     self.write_fat_entry(drive, new, self.eoc())?;
                     let zero = [0u8; 512];
+                    let base = self.cluster_to_lba(new)?;
                     for s in 0..self.sectors_per_cluster {
-                        drive.write_sector(self.cluster_to_lba(new) + s, &zero)?;
+                        drive.write_sector(base + s, &zero)?;
                     }
-                    self.alloc_hint.set(new + 1);
+                    self.alloc_hint.set(new.saturating_add(1));
                     cur = new;
+                    power = 1;
+                    lam = 0;
+                    tortoise = cur;
                 }
             }
         }
@@ -309,8 +364,12 @@ impl FatFs {
         lba: u32,
         files: &mut Vec<LocatedEntry>,
         lfn: &mut LfnAssembler,
+        name_bytes: &mut usize,
     ) -> bool {
         for i in 0..16 {
+            if files.len() >= MAX_DIR_ENTRIES {
+                return false;
+            }
             let offset = i * 32;
             let mut entry = [0u8; 32];
             entry.copy_from_slice(&buf[offset..offset + 32]);
@@ -348,12 +407,27 @@ impl FatFs {
             let cluster_low = u16::from_le_bytes([entry[26], entry[27]]) as u32;
             let first_cluster = (cluster_high << 16) | cluster_low;
             let size = u32::from_le_bytes([entry[28], entry[29], entry[30], entry[31]]);
+            let is_dir = (attr & 0x10) != 0;
+            if first_cluster == 0 {
+                if is_dir || size != 0 {
+                    lfn.reset();
+                    continue;
+                }
+            } else if !self.valid_cluster(first_cluster) {
+                lfn.reset();
+                continue;
+            }
+            let bytes = name.len().saturating_add(short_name.len());
+            if name_bytes.saturating_add(bytes) > MAX_DIR_ENTRY_BYTES {
+                return false;
+            }
+            *name_bytes += bytes;
 
             files.push(LocatedEntry {
                 file: FatFile {
                     name,
                     short_name,
-                    is_dir: (attr & 0x10) != 0,
+                    is_dir,
                     size,
                     first_cluster,
                 },

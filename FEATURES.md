@@ -24,7 +24,7 @@ small programs. It is not a replacement for Windows, macOS or Linux yet.
 - A finished copy is already on the drive, so a flash drive can be unplugged as soon as the copy is done.
 - A full-screen text editor with saving, copy and paste, a movable cursor and an unsaved-changes
   warning.
-- A pager for long output and large files.
+- A pager for long output and large files, scrolled with the mouse wheel.
 - Each program keeps its own current folder.
 - Locked BitLocker volumes are reported as locked instead of disappearing.
 - The real read speed of a drive can be measured.
@@ -36,22 +36,26 @@ small programs. It is not a replacement for Windows, macOS or Linux yet.
   weights mapped into the process, no host OS underneath.
 - Runs single-file GGUF v3 models with a dense Qwen2 architecture and the gpt2/qwen2 tokenizer, using
   F32/F16/BF16/Q4_0/Q5_0/Q8_0/Q4_K/Q6_K tensors. Tested with Qwen2.5-Coder-0.5B-Instruct Q4_K_M
-  (379 MiB), which answers at about 30 tokens per second after 0.3 s of prefill, and
-  Qwen2.5-Coder-7B-Instruct Q4_K_M (4.7 GiB), at 3.4-3.9 tokens per second, one core.
+  (379 MiB), which answers at about 30-32 tokens per second on the tested desktop CPUs after about
+  0.3 s of prefill (19.8 on the Q505U laptop, 5.02 on the 2011 MacBook Pro), and
+  Qwen2.5-Coder-7B-Instruct Q4_K_M (4.68 GB / 4.36 GiB), at 3.4-3.9 tokens per second on the tested
+  desktop CPUs (2.18 on the Q505U, 0.37 on the MacBook Pro), one core.
 - MoE, SSM, hybrid and other architectures (for example `qwen4exp`), other tokenizer pre-tokenizers
   (for example `qwen4`) and split GGUF files are not supported.
 - Inspect a model file: its name, size, structure and integrity, with progress while reading.
 - Chat with a local model loaded into memory. The system shows the real model name and supported
   context, keeps the conversation as `You:`/`AI:` turns, and prints the answer word by word.
 - The conversation is remembered within the model context; `reset` starts a new one. Grouped-KV
-  attention with a compact 16-bit cache, vectorized AVX2/FMA kernels and fast softmax keeps longer
-  conversations faster and uses less memory on AVX2 processors.
-- Answers stay varied in longer chats; a small model is discouraged from repeating the same sentence.
+  attention with a compact 16-bit cache, vectorized AVX2/FMA kernels and fast softmax reduce KV-cache
+  memory on AVX2 processors; the effect on long-context speed is still under controlled measurement.
+- A repetition penalty is applied to discourage a small model from repeating the same sentence in
+  longer chats.
 - Answers are not cut at a fixed length; they continue until the model finishes or the context is
   full.
 - While an answer is being written, only Esc is accepted: the first press stops it, the second ends
   the chat with a short goodbye. Esc during loading cancels the load and releases the memory.
 - An optional speed line shows how many tokens per second the model produces and how much context is used; `-n N` stops an answer at N tokens and `--ids` prints the generated token ids.
+- `--log <file>` saves each chat turn's text, speed, context and token ids to a file on the boot drive for later comparison.
 - Long conversations can be scrolled with the mouse wheel, Ctrl+Up/Ctrl+Down or Page Up/Page Down; the last several hundred lines are kept.
 - A model that does not fit in memory is reported immediately, with the memory it needs and the
   memory available.
@@ -65,7 +69,7 @@ small programs. It is not a replacement for Windows, macOS or Linux yet.
 
 - A live dashboard with the processor, memory, drives, USB state and recent events.
 - All available processor cores are started at boot and used by the scheduler.
-- A command line with help, command history and full-line editing: move with the arrow keys or
+- A command line with help, unique command history and full-line editing: move with the arrow keys or
   Home/End, delete with Backspace/Delete and correct a typo in the middle of a line; each command is
   separated by a blank line and its output scrolls the transcript up.
 - Files can be copied, moved and deleted from the command line; copies stream in chunks with progress, and Esc cancels a copy and removes the partial file.
@@ -74,6 +78,7 @@ small programs. It is not a replacement for Windows, macOS or Linux yet.
 - System information, uptime, language, keyboard layout, screen clearing, reboot and shutdown.
 - Also runs in QEMU, so it can be tried without a spare PC.
 - The `about` command shows the creator and accepted community contributors; ideas are welcome in Discord and credited on the [CREDITS.md](CREDITS.md) page.
+- Built-in programs live in the `APPS` folder as `.mxe` files and are found first by name from any folder.
 
 ## Run programs safely
 

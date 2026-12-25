@@ -6,7 +6,7 @@ use crate::kernel::fs::{eq_ignore_case, FsError};
 use super::dir::{short_display_name, short_name_checksum, LFN_UNIT_OFFSETS};
 use super::{
     dos_date, dos_time, DirSlot, FatFs, LocatedEntry, ATTR_DIRECTORY, ATTR_LFN,
-    LFN_SEQ_FIRST,
+    LFN_SEQ_FIRST, MAX_CHAIN_CLUSTERS,
 };
 
 fn assemble_short(base: &str, ext: &str) -> [u8; 11] {
@@ -32,13 +32,25 @@ impl FatFs {
         if name.is_empty() {
             return Err(FsError::NotFound);
         }
+        if data.len() > u32::MAX as usize {
+            return Err(FsError::NoSpace);
+        }
         let cluster_bytes = self.sectors_per_cluster as usize * 512;
+        if cluster_bytes == 0 {
+            return Err(FsError::Corrupt);
+        }
         let existing = self.locate_file(drive, cluster, name)?;
         let old_first = existing.as_ref().map(|e| e.file.first_cluster).unwrap_or(0);
+        if old_first != 0 && !self.valid_cluster(old_first) {
+            return Err(FsError::Corrupt);
+        }
 
         let needed = data.len().div_ceil(cluster_bytes);
+        if needed > MAX_CHAIN_CLUSTERS {
+            return Err(FsError::NoSpace);
+        }
         let mut chain = if old_first >= 2 && needed > 0 {
-            self.cluster_chain(drive, old_first, needed + 1)?
+            self.cluster_chain(drive, old_first, needed.saturating_add(1))?
         } else {
             Vec::new()
         };
@@ -54,13 +66,16 @@ impl FatFs {
         }
 
         for (index, &file_cluster) in chain.iter().take(needed).enumerate() {
-            let base_lba = self.cluster_to_lba(file_cluster);
+            let base_lba = self.cluster_to_lba(file_cluster)?;
             let cluster_offset = index * cluster_bytes;
             let mut sector = 0usize;
             while sector < self.sectors_per_cluster as usize {
+                let lba = base_lba
+                    .checked_add(sector as u32)
+                    .ok_or(FsError::Corrupt)?;
                 let offset = cluster_offset + sector * 512;
                 if offset >= data.len() {
-                    drive.write_sector(base_lba + sector as u32, &[0u8; 512])?;
+                    drive.write_sector(lba, &[0u8; 512])?;
                     sector += 1;
                     continue;
                 }
@@ -68,7 +83,7 @@ impl FatFs {
                 let run = (available / 512).min(self.sectors_per_cluster as usize - sector);
                 if run > 1 {
                     drive.write_sectors(
-                        base_lba + sector as u32,
+                        lba,
                         run as u32,
                         &data[offset..offset + run * 512],
                     )?;
@@ -77,7 +92,7 @@ impl FatFs {
                     let mut buf = [0u8; 512];
                     let take = available.min(512);
                     buf[..take].copy_from_slice(&data[offset..offset + take]);
-                    drive.write_sector(base_lba + sector as u32, &buf)?;
+                    drive.write_sector(lba, &buf)?;
                     sector += 1;
                 }
             }
@@ -119,7 +134,7 @@ impl FatFs {
         let mut buf = [0u8; 512];
         self.fill_dir_entry(&mut buf[0..32], b".          ", cluster);
         self.fill_dir_entry(&mut buf[32..64], b"..         ", parent);
-        drive.write_sector(self.cluster_to_lba(cluster), &buf)
+        drive.write_sector(self.cluster_to_lba(cluster)?, &buf)
     }
 
     fn fill_dir_entry(&self, entry: &mut [u8], name: &[u8; 11], cluster: u32) {
@@ -181,6 +196,9 @@ impl FatFs {
 
         let checksum = short_name_checksum(&short);
         let units: Vec<u16> = name.encode_utf16().collect();
+        if units.len() > 255 {
+            return Err(FsError::InvalidName);
+        }
         let lfn_count = if short_display_name(&entry) == name {
             0
         } else {

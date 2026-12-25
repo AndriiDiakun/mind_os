@@ -76,12 +76,22 @@ fn read_signed(bytes: &[u8]) -> i64 {
 pub fn read_at(
     drive: &dyn BlockDevice,
     part_start: u32,
+    part_total: u32,
     cluster_size: u32,
     runs: &[Run],
     offset: u64,
     limit: u64,
     buf: &mut [u8],
 ) -> Result<usize, FsError> {
+    if cluster_size == 0 || part_total == 0 {
+        return Err(FsError::Corrupt);
+    }
+    let partition_bytes = (part_total as u64)
+        .checked_mul(512)
+        .ok_or(FsError::Corrupt)?;
+    let partition_end = (part_start as u64)
+        .checked_add(part_total as u64)
+        .ok_or(FsError::Corrupt)?;
     if offset >= limit || buf.is_empty() {
         return Ok(0);
     }
@@ -94,20 +104,52 @@ pub fn read_at(
         let within = pos % cluster_size;
         let run = runs
             .iter()
-            .find(|run| vcn >= run.vcn && vcn < run.vcn + run.clusters)
+            .find(|run| vcn >= run.vcn && vcn - run.vcn < run.clusters)
             .ok_or(FsError::Corrupt)?;
-        let run_clusters = run.clusters - (vcn - run.vcn);
-        let run_bytes = run_clusters * cluster_size - within;
+        let run_clusters = run
+            .clusters
+            .checked_sub(vcn - run.vcn)
+            .ok_or(FsError::Corrupt)?;
+        if run_clusters == 0 {
+            return Err(FsError::Corrupt);
+        }
+        let run_bytes = run_clusters
+            .checked_mul(cluster_size)
+            .and_then(|bytes| bytes.checked_sub(within))
+            .ok_or(FsError::Corrupt)?;
         let take = (end - pos).min(run_bytes) as usize;
+        if take == 0 {
+            return Err(FsError::Corrupt);
+        }
         let dest = &mut buf[done..done + take];
         match run.lcn {
             Some(lcn) => {
-                let byte_offset = (lcn + (vcn - run.vcn)) * cluster_size + within;
-                let absolute = part_start as u64 * 512 + byte_offset;
+                let byte_offset = lcn
+                    .checked_add(vcn - run.vcn)
+                    .and_then(|lcn| lcn.checked_mul(cluster_size))
+                    .and_then(|bytes| bytes.checked_add(within))
+                    .ok_or(FsError::Corrupt)?;
+                let relative_end = byte_offset
+                    .checked_add(take as u64)
+                    .ok_or(FsError::Corrupt)?;
+                if relative_end > partition_bytes {
+                    return Err(FsError::Corrupt);
+                }
+                let absolute = (part_start as u64)
+                    .checked_mul(512)
+                    .and_then(|bytes| bytes.checked_add(byte_offset))
+                    .ok_or(FsError::Corrupt)?;
                 let sector = absolute / 512;
                 let skip = (absolute % 512) as usize;
-                let sectors = (skip + take).div_ceil(512) as u32;
-                if sector + sectors as u64 > u32::MAX as u64 {
+                let sectors = u32::try_from((skip + take).div_ceil(512))
+                    .map_err(|_| FsError::UnsupportedFeature)?;
+                let Some(end_sector) = sector.checked_add(sectors as u64) else {
+                    return Err(FsError::UnsupportedFeature);
+                };
+                if end_sector > partition_end {
+                    return Err(FsError::Corrupt);
+                }
+                if end_sector > u32::MAX as u64 {
                     return Err(FsError::UnsupportedFeature);
                 }
                 let mut tmp = vec![0u8; sectors as usize * 512];
@@ -116,8 +158,8 @@ pub fn read_at(
             }
             None => dest.fill(0),
         }
-        pos += take as u64;
-        done += take;
+        pos = pos.checked_add(take as u64).ok_or(FsError::Corrupt)?;
+        done = done.checked_add(take).ok_or(FsError::Corrupt)?;
     }
     Ok(done)
 }

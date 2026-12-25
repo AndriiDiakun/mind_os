@@ -15,6 +15,7 @@ pub enum Status {
     Running,
     Waiting(Option<u32>),
     Editing,
+    Paging,
     Zombie(u64),
 }
 
@@ -28,6 +29,7 @@ pub enum Next {
     Ready(Option<u64>),
     Waiting(Option<u32>),
     Editing,
+    Paging,
 }
 
 pub struct Claim {
@@ -114,24 +116,36 @@ impl Table {
                 slot.status = Status::Editing;
                 slot.wake = None;
             }
+            Next::Paging => {
+                slot.status = Status::Paging;
+                slot.wake = None;
+            }
         }
         slot.process = Some(process);
         slot.files = Some(files);
     }
 
-    pub fn wake_edit(&mut self, pid: u32, value: u64, generation: u64) -> bool {
+    fn wake_status(&mut self, pid: u32, value: u64, generation: u64, status: Status) -> bool {
         if generation != self.generation {
             return false;
         }
         let Some(slot) = self.slots.iter_mut().find(|slot| slot.pid == pid) else {
             return false;
         };
-        if slot.status != Status::Editing {
+        if slot.status != status {
             return false;
         }
         slot.wake = Some(value);
         slot.status = Status::Ready;
         true
+    }
+
+    pub fn wake_edit(&mut self, pid: u32, value: u64, generation: u64) -> bool {
+        self.wake_status(pid, value, generation, Status::Editing)
+    }
+
+    pub fn wake_pager(&mut self, pid: u32, value: u64, generation: u64) -> bool {
+        self.wake_status(pid, value, generation, Status::Paging)
     }
 
     pub fn spawn(&mut self, parent: u32, process: Process, generation: u64) -> Result<u32, u64> {

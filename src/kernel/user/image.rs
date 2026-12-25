@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use alloc::vec;
+use alloc::format;
 use alloc::vec::Vec;
 
 use super::config;
@@ -25,6 +25,14 @@ impl ImageError {
 }
 
 pub fn load(vfs: &VfsManager, context: &FsContext, path: &str) -> Result<Vec<u8>, ImageError> {
+    if is_plain_name(path) {
+        if let Some(boot) = vfs.boot_context() {
+            let apps_path = format!("{}\\{}", config::APPS_DIR, path);
+            if let Ok(bytes) = read_file(vfs, &boot, &apps_path) {
+                return Ok(bytes);
+            }
+        }
+    }
     let mut error = match read_file(vfs, context, path) {
         Ok(bytes) => return Ok(bytes),
         Err(error) => error,
@@ -41,6 +49,10 @@ pub fn load(vfs: &VfsManager, context: &FsContext, path: &str) -> Result<Vec<u8>
         return Ok(space::EMBEDDED_PROGRAM.to_vec());
     }
     Err(error)
+}
+
+fn is_plain_name(path: &str) -> bool {
+    !path.is_empty() && !path.contains('\\') && !path.contains('/') && !has_drive(path)
 }
 
 fn has_drive(path: &str) -> bool {
@@ -62,7 +74,11 @@ fn read_file(
     if size > config::PROGRAM_SIZE_LIMIT {
         return Err(ImageError::TooLarge);
     }
-    let mut bytes = vec![0u8; size as usize];
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(size as usize)
+        .map_err(|_| ImageError::Fs(FsError::NoSpace))?;
+    bytes.resize(size as usize, 0);
     let mut filled = 0usize;
     while filled < bytes.len() {
         let read = reader

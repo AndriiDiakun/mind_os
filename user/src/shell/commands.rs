@@ -26,7 +26,6 @@ const DIR_BUFFER_SIZE: usize = 64 * 1024;
 const DIR_ENTRY_LIMIT: usize = 1024;
 const OFFSET_AREA: usize = DIR_ENTRY_LIMIT * 4;
 const DIRENT_SCRATCH: usize = 1024;
-const CAT_CHUNK: usize = 256;
 const COPY_CHUNK: usize = 64 * 1024;
 const RESERVE_MIN: u64 = 1 << 20;
 const RESERVE_MAX: u64 = 8 << 20;
@@ -196,33 +195,9 @@ pub fn cat(rest: &str, lang: Lang) {
         output::message(Style::Error, Msg::UsageCat, lang);
         return;
     }
-    let fd = open(rest, O_RDONLY);
-    if fd < 0 {
-        output::error("cat", fd, lang);
-        return;
-    }
-    output::prefixed(Style::Title, Msg::CatHeaderPrefix, rest, lang);
-    crate::set_style(Style::Text as u8);
-    let mut buffer = [0u8; CAT_CHUNK];
-    let mut total = 0usize;
-    let mut failed = false;
-    loop {
-        let count = read(fd as u64, &mut buffer);
-        if count == 0 {
-            break;
-        }
-        if count < 0 {
-            output::error("cat", count, lang);
-            failed = true;
-            break;
-        }
-        let count = count as usize;
-        total += count;
-        sys_write(1, &buffer[..count]);
-    }
-    let _ = close(fd as u64);
-    if total == 0 && !failed {
-        output::message(Style::Hint, Msg::EmptyFile, lang);
+    let result = crate::pager(rest);
+    if result < 0 {
+        output::error("cat", result, lang);
     }
 }
 
@@ -276,12 +251,23 @@ fn spawn_path_args(path: &str, args: &str) -> i64 {
     if bytes.len() + 4 > buffer.len() {
         return first;
     }
-    buffer[..bytes.len()].copy_from_slice(bytes);
-    buffer[bytes.len()..bytes.len() + 4].copy_from_slice(b".elf");
-    let Ok(candidate) = core::str::from_utf8(&buffer[..bytes.len() + 4]) else {
-        return first;
-    };
-    crate::spawn_args(candidate, args)
+    let mut last = first;
+    for extension in [b".mxe", b".elf"] {
+        buffer[..bytes.len()].copy_from_slice(bytes);
+        buffer[bytes.len()..bytes.len() + 4].copy_from_slice(extension);
+        let Ok(candidate) = core::str::from_utf8(&buffer[..bytes.len() + 4]) else {
+            continue;
+        };
+        let result = crate::spawn_args(candidate, args);
+        if result >= 0 {
+            return result;
+        }
+        if result != -(ENOENT as i64) {
+            return result;
+        }
+        last = result;
+    }
+    last
 }
 
 pub fn run(rest: &str, lang: Lang) {
@@ -306,7 +292,7 @@ pub fn chat(rest: &str, lang: Lang) {
         output::message(Style::Error, Msg::UsageChat, lang);
         return;
     }
-    let result = launch_args("CHAT.ELF", model);
+    let result = launch_args("CHAT", model);
     if result < 0 {
         output::error("chat", result, lang);
         return;

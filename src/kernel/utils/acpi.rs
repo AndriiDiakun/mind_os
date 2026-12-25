@@ -5,7 +5,8 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::{acpi_fadt, acpi_i2c, aml, bootlog};
+use crate::kernel::memory;
+use super::{acpi_fadt, acpi_i2c, acpi_table, aml, bootlog};
 
 const RSDP_SIGNATURE: u32 = u32::from_le_bytes(*b"RSD ");
 const XSDT_SIGNATURE: u32 = u32::from_le_bytes(*b"XSDT");
@@ -40,6 +41,17 @@ pub fn read_table_u32(addr: u64, offset: usize) -> u32 {
 
 pub fn read_table_u64(addr: u64, offset: usize) -> u64 {
     unsafe { read_volatile((addr + offset as u64) as *const u64) }
+}
+
+fn valid_table_address(address: u64, length: usize) -> bool {
+    if !acpi_table::valid_entry_address(address, length) {
+        return false;
+    }
+    let Some(end) = address.checked_add(length as u64) else {
+        return false;
+    };
+    let limit = memory::physical_limit();
+    limit != 0 && end <= limit
 }
 
 pub fn set_rsdp(addr: u64) {
@@ -86,34 +98,49 @@ fn valid_rsdp(addr: u64) -> bool {
 pub fn find_table(rsdp: u64, signature: u32) -> Option<u64> {
     if read_table_u8(rsdp, 15) >= 2 {
         let xsdt = read_table_u64(rsdp, 24);
-        if xsdt != 0 {
+        if valid_table_address(xsdt, acpi_table::HEADER_BYTES) {
             if let Some(table) = find_in_sdt(xsdt, true, signature) {
                 return Some(table);
             }
         }
     }
     let rsdt = u64::from(read_table_u32(rsdp, 16));
-    if rsdt != 0 {
+    if valid_table_address(rsdt, acpi_table::HEADER_BYTES) {
         return find_in_sdt(rsdt, false, signature);
     }
     None
 }
 
+pub fn table_length(raw: u32, minimum: usize) -> Option<usize> {
+    acpi_table::bounded_length(raw, minimum)
+}
+
 fn find_in_sdt(addr: u64, extended: bool, signature: u32) -> Option<u64> {
+    if !valid_table_address(addr, acpi_table::HEADER_BYTES) {
+        return None;
+    }
     let expected = if extended { XSDT_SIGNATURE } else { RSDT_SIGNATURE };
     if read_table_u32(addr, 0) != expected {
         return None;
     }
-    let len = read_table_u32(addr, 4) as usize;
+    let len = acpi_table::bounded_length(read_table_u32(addr, 4), acpi_table::HEADER_BYTES)?;
+    if !valid_table_address(addr, len) {
+        return None;
+    }
     let entry_size = if extended { 8 } else { 4 };
-    let mut offset = if extended { 36 } else { 44 };
-    while offset + entry_size <= len {
+    let mut offset = acpi_table::HEADER_BYTES;
+    while offset
+        .checked_add(entry_size)
+        .is_some_and(|end| end <= len)
+    {
         let entry = if extended {
             read_table_u64(addr, offset)
         } else {
             u64::from(read_table_u32(addr, offset))
         };
-        if entry != 0 && read_table_u32(entry, 0) == signature {
+        if valid_table_address(entry, acpi_table::HEADER_BYTES)
+            && read_table_u32(entry, 0) == signature
+        {
             return Some(entry);
         }
         offset += entry_size;
@@ -130,15 +157,24 @@ pub struct DefinitionBlock {
 fn fadt_dsdt() -> Option<DefinitionBlock> {
     let rsdp = rsdp()?;
     let fadt = find_table(rsdp, FADT_SIGNATURE)?;
-    let length = read_table_u32(fadt, 4) as usize;
+    let length = acpi_table::bounded_length(read_table_u32(fadt, 4), acpi_table::HEADER_BYTES)?;
+    if !valid_table_address(fadt, length) {
+        return None;
+    }
     let header = length.min(acpi_fadt::FADT_EXTENDED_LENGTH);
     let mut bytes = Vec::with_capacity(header);
     for index in 0..header {
         bytes.push(read_table_u8(fadt, index));
     }
     let address = acpi_fadt::dsdt_address(&bytes)?;
-    let length = read_table_u32(address, 4) as usize;
-    if read_table_u32(address, 0) != DSDT_SIGNATURE || !(36..=1 << 22).contains(&length) {
+    if !valid_table_address(address, acpi_table::HEADER_BYTES) {
+        return None;
+    }
+    let length = acpi_table::bounded_length(
+        read_table_u32(address, 4),
+        acpi_table::HEADER_BYTES,
+    )?;
+    if !valid_table_address(address, length) || read_table_u32(address, 0) != DSDT_SIGNATURE {
         return None;
     }
     Some(DefinitionBlock {
@@ -158,7 +194,7 @@ pub fn definition_blocks() -> Vec<DefinitionBlock> {
     } else {
         u64::from(read_table_u32(rsdp, 16))
     };
-    if root == 0
+    if !valid_table_address(root, acpi_table::HEADER_BYTES)
         || read_table_u32(root, 0)
             != if extended { XSDT_SIGNATURE } else { RSDT_SIGNATURE }
     {
@@ -168,27 +204,40 @@ pub fn definition_blocks() -> Vec<DefinitionBlock> {
     if let Some(dsdt) = fadt_dsdt() {
         blocks.push(dsdt);
     }
-    let total = read_table_u32(root, 4) as usize;
+    let Some(total) = acpi_table::bounded_length(read_table_u32(root, 4), acpi_table::HEADER_BYTES)
+    else {
+        return Vec::new();
+    };
+    if !valid_table_address(root, total) {
+        return Vec::new();
+    }
     let entry_size = if extended { 8 } else { 4 };
-    let mut offset = if extended { 36 } else { 44 };
-    while offset + entry_size <= total {
+    let mut offset = acpi_table::HEADER_BYTES;
+    while offset
+        .checked_add(entry_size)
+        .is_some_and(|end| end <= total)
+    {
         let entry = if extended {
             read_table_u64(root, offset)
         } else {
             u64::from(read_table_u32(root, offset))
         };
-        if entry != 0 {
+        if valid_table_address(entry, acpi_table::HEADER_BYTES) {
             let signature = read_table_u32(entry, 0);
-            let length = read_table_u32(entry, 4) as usize;
-            if (signature == DSDT_SIGNATURE || signature == SSDT_SIGNATURE)
-                && (36..=1 << 22).contains(&length)
-                && !blocks.iter().any(|block| block.address == entry)
-            {
-                blocks.push(DefinitionBlock {
-                    signature,
-                    address: entry,
-                    length,
-                });
+            if let Some(length) = acpi_table::bounded_length(
+                read_table_u32(entry, 4),
+                acpi_table::HEADER_BYTES,
+            ) {
+                if (signature == DSDT_SIGNATURE || signature == SSDT_SIGNATURE)
+                    && valid_table_address(entry, length)
+                    && !blocks.iter().any(|block| block.address == entry)
+                {
+                    blocks.push(DefinitionBlock {
+                        signature,
+                        address: entry,
+                        length,
+                    });
+                }
             }
         }
         offset += entry_size;

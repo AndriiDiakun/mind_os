@@ -253,7 +253,7 @@ pub const HELP: &[HelpEntry] = &[
     entry("bench [MiB]", Msg::HelpBench, Command::Bench, true, false),
     entry("gguf <file> [scan]", Msg::HelpGguf, Command::Gguf, true, true),
     entry("model <file>", Msg::HelpModel, Command::Model, false, true),
-    entry("chat <model>", Msg::HelpChat, Command::Chat, false, true),
+    entry("chat <model> [--log <file>]", Msg::HelpChat, Command::Chat, false, true),
     entry("ram [on|off]", Msg::HelpRam, Command::Ram, true, true),
     entry("usb", Msg::HelpUsb, Command::Usb, true, false),
     entry("savelog", Msg::HelpSavelog, Command::Savelog, true, true),

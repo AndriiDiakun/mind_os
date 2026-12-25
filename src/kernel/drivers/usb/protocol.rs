@@ -22,6 +22,8 @@ pub const DESCRIPTOR_DEVICE: u8 = 1;
 pub const DESCRIPTOR_CONFIGURATION: u8 = 2;
 pub const DESCRIPTOR_INTERFACE: u8 = 4;
 pub const DESCRIPTOR_ENDPOINT: u8 = 5;
+pub const DESCRIPTOR_HID: u8 = 0x21;
+pub const DESCRIPTOR_HID_REPORT: u8 = 0x22;
 pub const DESCRIPTOR_HUB: u8 = 0x29;
 
 pub const DEVICE_DESCRIPTOR_SIZE: usize = 18;

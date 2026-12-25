@@ -48,11 +48,15 @@ impl Layout {
     }
 
     pub fn valid_cluster(&self, cluster: u32) -> bool {
-        cluster >= 2 && cluster <= self.cluster_count + 1
+        cluster >= 2 && cluster <= self.cluster_count.saturating_add(1)
     }
 
     pub fn last_cluster(&self) -> u32 {
-        self.cluster_count + 1
+        self.cluster_count.saturating_add(1)
+    }
+
+    pub fn capacity_bytes(&self) -> u64 {
+        self.cluster_count as u64 * self.cluster_size as u64
     }
 
     pub fn zero_cluster(&self, drive: &dyn crate::kernel::drivers::block::BlockDevice, cluster: u32) -> Result<(), FsError> {

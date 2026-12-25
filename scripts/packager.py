@@ -5,7 +5,7 @@ import string
 import zipfile
 from pathlib import Path
 
-from scripts.config import ProjectConfig, USER_PROGRAMS
+from scripts.config import APPS_DIR, ProjectConfig, USER_PROGRAMS
 from scripts.logger import log_error, log_step, log_success, log_warning
 from scripts.mkfat_image import build_disk_image, demo_files
 
@@ -38,16 +38,15 @@ Files
 EFI/BOOT/BOOTX64.EFI      The OS itself (UEFI fallback boot path).
 README.TXT                Short greeting, try: cat README.TXT
 SYSTEM.CFG                Sample config readable from the OS shell.
-BIGLOG.TXT                5000-line log to test the cat pager
-                          (SPACE/ENTER - next page, Q - quit).
 BINARY.BIN                Binary blob to test binary detection: cat BINARY.BIN
 My Long File Name.txt     Long name with spaces: LFN + case-insensitive lookup.
 Протокол запуску ядра.txt Cyrillic long name: LFN + font rendering, try:
                           cat протокол запуску ядра.txt
-HELLO.ELF                 Ring 3 demo program: run hello
-SESSION.ELF               Interactive Ring 3 demo: run session
-INIT.ELF                  Ring 3 init with the user shell: run init
-SHELL.ELF                 Ring 3 user shell: run shell
+APPS/HELLO.MXE            Ring 3 demo program: run hello
+APPS/SESSION.MXE          Interactive Ring 3 demo: run session
+APPS/INIT.MXE             Ring 3 init with the user shell: run init
+APPS/SHELL.MXE            Ring 3 user shell: run shell
+APPS/CHAT.MXE             Local AI chat on MindLM: chat qwen
 
 Notes
 -----
@@ -87,18 +86,17 @@ Notes
 EFI/BOOT/BOOTX64.EFI      Сама ОС (fallback-шлях завантаження UEFI).
 README.TXT                Коротке привітання, спробуйте: cat README.TXT
 SYSTEM.CFG                Приклад конфігураційного файла для шелла ОС.
-BIGLOG.TXT                Лог на 5000 рядків для перевірки пейджера cat
-                          (SPACE/ENTER — наступна сторінка, Q — вихід).
 BINARY.BIN                Бінарний файл для перевірки детекту бінарного:
                           cat BINARY.BIN
 My Long File Name.txt     Довге ім'я з пробілами: LFN і пошук без урахування
                           регістру.
 Протокол запуску ядра.txt Кириличне довге ім'я: LFN і рендеринг шрифту,
                           спробуйте: cat протокол запуску ядра.txt
-HELLO.ELF                 Демонстраційна програма Ring 3: run hello
-SESSION.ELF               Інтерактивна програма Ring 3: run session
-INIT.ELF                  Ring 3 init із користувацькою оболонкою: run init
-SHELL.ELF                 Користувацька оболонка Ring 3: run shell
+APPS/HELLO.MXE            Демонстраційна програма Ring 3: run hello
+APPS/SESSION.MXE          Інтерактивна програма Ring 3: run session
+APPS/INIT.MXE             Ring 3 init із користувацькою оболонкою: run init
+APPS/SHELL.MXE            Користувацька оболонка Ring 3: run shell
+APPS/CHAT.MXE             Локальний AI-чат на MindLM: chat qwen
 
 Примітки
 --------
@@ -123,7 +121,7 @@ def package_usb(config: ProjectConfig, release: bool = True) -> bool:
     log_step("Creating USB distribution (dist/USB_drive)")
     try:
         tree = config.usb_tree_dir
-        for rel, data in demo_files(config):
+        for rel, data in demo_files(config, test_files=False):
             dest = tree.joinpath(*rel.split("/"))
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(data)
@@ -142,7 +140,7 @@ def package_usb_image(config: ProjectConfig, release: bool = True) -> bool:
         return False
     log_step("Creating USB disk image for Rufus/Etcher (dist/mindos_usb.img)")
     try:
-        build_disk_image(config.usb_disk_image, config)
+        build_disk_image(config.usb_disk_image, config, test_files=False)
         log_success(f"USB disk image created: {config.usb_disk_image}")
         return True
     except Exception as exc:
@@ -220,6 +218,7 @@ def _deploy_program(source: Path, destination: Path) -> bool:
     digest = _sha256(source)
     log_step(f"Copying {source.name} -> {destination}")
     try:
+        destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, destination)
         if destination.stat().st_size != source.stat().st_size:
             log_error(f"{destination.name}: copy size mismatch.")
@@ -281,9 +280,9 @@ def deploy_usb(config: ProjectConfig, letter: str | None = None) -> bool:
             return False
         _, _, label = _volume_info(target)
         size_kb = src_efi.stat().st_size / 1024
-        log_success(f"BOOTX64.EFI updated on {target}: ({label or 'no label'}, {size_kb:.0f} KB, sha256 {source_digest[:16]}). Nothing else is needed to boot.")
+        log_success(f"BOOTX64.EFI updated on {target}: ({label or 'no label'}, {size_kb:.0f} KB, sha256 {source_digest[:16]}). Updating APPS programs.")
         for name, attribute in USER_PROGRAMS:
-            if not _deploy_program(getattr(config, attribute), Path(root) / name):
+            if not _deploy_program(getattr(config, attribute), Path(root) / APPS_DIR / name):
                 return False
         return True
     except Exception as exc:

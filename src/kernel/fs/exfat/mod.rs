@@ -28,7 +28,7 @@ use stream::Stream;
 use upcase::UpCase;
 
 const ROOT_NODE: NodeId = 0;
-const MAX_NODES: usize = 16384;
+const MAX_NODES: usize = 4096;
 
 #[derive(Clone)]
 struct Node {
@@ -58,12 +58,34 @@ impl ExFat {
     pub fn open_at(
         drive: &dyn BlockDevice,
         part_start: u32,
-        _part_total: u32,
+        part_total: u32,
     ) -> Result<Self, FsError> {
         let mut sector = [0u8; 512];
         drive.read_sector(part_start, &mut sector)?;
         let boot = boot::parse(&sector)?;
         let layout = Layout::new(part_start, &boot)?;
+        let available = drive
+            .sectors()
+            .saturating_sub(part_start);
+        let limit = if part_total == 0 {
+            available
+        } else {
+            part_total.min(available)
+        };
+        let volume_end = layout
+            .cluster_heap_lba
+            .checked_sub(part_start)
+            .and_then(|base| {
+                base.checked_add(
+                    layout
+                        .cluster_count
+                        .checked_mul(layout.sectors_per_cluster)?,
+                )
+            })
+            .ok_or(FsError::Corrupt)?;
+        if limit == 0 || volume_end > limit {
+            return Err(FsError::Corrupt);
+        }
         let root = dir::root_stream(boot.root_cluster);
         let active = if boot.number_of_fats == 2 {
             (boot.volume_flags & 1) as u8
@@ -80,7 +102,7 @@ impl ExFat {
             return Err(FsError::Corrupt);
         };
         let required = (boot.cluster_count as u64 + 7) / 8;
-        if bitmap_attr.data_len < required {
+        if bitmap_attr.data_len < required || bitmap_attr.data_len > layout.capacity_bytes() {
             return Err(FsError::Corrupt);
         }
         let bitmap = Bitmap::new(bitmap_attr.first_cluster, bitmap_attr.data_len)?;

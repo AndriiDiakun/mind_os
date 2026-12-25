@@ -72,7 +72,8 @@ pub fn parse(sector: &[u8; 512]) -> Result<Boot, FsError> {
     if fat_length == 0 || cluster_count == 0 || !matches!(number_of_fats, 1 | 2) {
         return Err(FsError::Corrupt);
     }
-    if root_cluster < 2 || root_cluster > cluster_count + 1 {
+    let last_cluster = cluster_count.checked_add(1).ok_or(FsError::Corrupt)?;
+    if root_cluster < 2 || root_cluster > last_cluster {
         return Err(FsError::Corrupt);
     }
     let fat_end = fat_offset as u64 + fat_length as u64 * number_of_fats as u64;

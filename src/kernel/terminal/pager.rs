@@ -1,13 +1,216 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 use embedded_graphics::pixelcolor::Rgb888;
+use crate::kernel::fs::{FsError, OpenFile, VfsManager};
 use crate::kernel::ui::Metrics;
 use crate::kernel::utils::text::wrap_px;
 use super::theme;
 
+const FILE_CHUNK: usize = 4096;
+const TAB_SPACES: u8 = 4;
+
 pub enum PagerState {
     Running,
     Eof,
+    Binary,
+    Error(FsError),
+}
+
+enum FeedResult {
+    Pending,
+    Char(char),
+    Invalid,
+}
+
+struct Utf8Stream {
+    acc: [u8; 4],
+    acc_len: usize,
+    need: usize,
+}
+
+impl Utf8Stream {
+    const fn new() -> Self {
+        Self {
+            acc: [0; 4],
+            acc_len: 0,
+            need: 0,
+        }
+    }
+
+    fn feed_byte(&mut self, byte: u8) -> FeedResult {
+        if self.acc_len == 0 {
+            if byte < 0x80 {
+                return FeedResult::Char(byte as char);
+            }
+            self.need = if byte & 0xE0 == 0xC0 {
+                2
+            } else if byte & 0xF0 == 0xE0 {
+                3
+            } else if byte & 0xF8 == 0xF0 {
+                4
+            } else {
+                return FeedResult::Invalid;
+            };
+            self.acc[0] = byte;
+            self.acc_len = 1;
+            return FeedResult::Pending;
+        }
+        if byte & 0xC0 != 0x80 {
+            return FeedResult::Invalid;
+        }
+        self.acc[self.acc_len] = byte;
+        self.acc_len += 1;
+        if self.acc_len < self.need {
+            return FeedResult::Pending;
+        }
+        let sequence = [self.acc[0], self.acc[1], self.acc[2], self.acc[3]];
+        let decoded = core::str::from_utf8(&sequence[..self.need])
+            .ok()
+            .and_then(|text| text.chars().next());
+        self.acc_len = 0;
+        match decoded {
+            Some(ch) => FeedResult::Char(ch),
+            None => FeedResult::Invalid,
+        }
+    }
+}
+
+struct FilePager {
+    handle: OpenFile,
+    decoder: Utf8Stream,
+    line: String,
+    width_px: i32,
+    pending_spaces: u8,
+    input: [u8; FILE_CHUNK],
+    input_pos: usize,
+    input_len: usize,
+    eof: bool,
+    binary: bool,
+    error: Option<FsError>,
+    metrics: Metrics,
+    max_px: i32,
+}
+
+impl FilePager {
+    fn new(handle: OpenFile, metrics: Metrics, max_px: i32) -> Self {
+        Self {
+            handle,
+            decoder: Utf8Stream::new(),
+            line: String::new(),
+            width_px: 0,
+            pending_spaces: 0,
+            input: [0; FILE_CHUNK],
+            input_pos: 0,
+            input_len: 0,
+            eof: false,
+            binary: false,
+            error: None,
+            metrics,
+            max_px: max_px.max(1),
+        }
+    }
+
+    fn size(&self) -> u64 {
+        self.handle.size()
+    }
+
+    fn fill(&mut self, vfs: &VfsManager) -> bool {
+        if self.input_pos < self.input_len {
+            return true;
+        }
+        if self.eof {
+            return false;
+        }
+        self.input_pos = 0;
+        self.input_len = 0;
+        match vfs.read_handle(&mut self.handle, &mut self.input) {
+            Ok(0) => {
+                self.eof = true;
+                false
+            }
+            Ok(count) => {
+                self.input_len = count;
+                true
+            }
+            Err(err) => {
+                self.error = Some(err);
+                self.eof = true;
+                false
+            }
+        }
+    }
+
+    fn flush_line(&mut self, page: &mut Vec<(String, Rgb888)>) {
+        page.push((core::mem::take(&mut self.line), theme::text()));
+        self.width_px = 0;
+    }
+
+    fn push_char(&mut self, ch: char, page: &mut Vec<(String, Rgb888)>) {
+        let advance = self.metrics.terminal_char_w(ch).max(0);
+        if self.width_px + advance > self.max_px && !self.line.is_empty() {
+            self.flush_line(page);
+        }
+        self.line.push(ch);
+        self.width_px += advance;
+    }
+
+    fn next_page(
+        &mut self,
+        vfs: &VfsManager,
+        page: &mut Vec<(String, Rgb888)>,
+        page_len: usize,
+    ) -> PagerState {
+        while page.len() < page_len {
+            if self.pending_spaces > 0 {
+                self.pending_spaces -= 1;
+                self.push_char(' ', page);
+                continue;
+            }
+            if self.input_pos >= self.input_len && !self.fill(vfs) {
+                break;
+            }
+            let byte = self.input[self.input_pos];
+            self.input_pos += 1;
+            match self.decoder.feed_byte(byte) {
+                FeedResult::Pending => {}
+                FeedResult::Invalid => {
+                    self.binary = true;
+                    break;
+                }
+                FeedResult::Char('\n') => {
+                    self.flush_line(page);
+                    if page.len() >= page_len {
+                        break;
+                    }
+                }
+                FeedResult::Char('\r') => {}
+                FeedResult::Char('\t') => self.pending_spaces = TAB_SPACES,
+                FeedResult::Char(ch) if ch.is_control() => {
+                    self.binary = true;
+                    break;
+                }
+                FeedResult::Char(ch) => self.push_char(ch, page),
+            }
+        }
+        if let Some(err) = self.error {
+            return PagerState::Error(err);
+        }
+        if self.binary {
+            return PagerState::Binary;
+        }
+        if self.eof && self.pending_spaces == 0 && self.input_pos >= self.input_len {
+            if !self.line.is_empty() {
+                if page.len() >= page_len {
+                    return PagerState::Running;
+                }
+                self.flush_line(page);
+            }
+            if page.len() < page_len {
+                return PagerState::Eof;
+            }
+        }
+        PagerState::Running
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -58,41 +261,66 @@ impl TextPager {
     }
 }
 
+enum PagerKind {
+    File(FilePager),
+    Text(TextPager),
+}
+
 pub struct Pager {
-    pager: TextPager,
+    kind: PagerKind,
 }
 
 impl Pager {
+    pub fn file(handle: OpenFile, metrics: Metrics, max_px: i32) -> Self {
+        Self {
+            kind: PagerKind::File(FilePager::new(handle, metrics, max_px)),
+        }
+    }
+
     pub fn text(lines: Vec<String>, metrics: Metrics, max_px: i32) -> Self {
         let rows = lines.into_iter().map(|line| (line, theme::text())).collect();
         Self {
-            pager: TextPager::new(rows, metrics, max_px, TextKind::Log),
+            kind: PagerKind::Text(TextPager::new(rows, metrics, max_px, TextKind::Log)),
         }
     }
 
     pub fn output(lines: Vec<(String, Rgb888)>, metrics: Metrics, max_px: i32) -> Self {
         Self {
-            pager: TextPager::new(lines, metrics, max_px, TextKind::Output),
+            kind: PagerKind::Text(TextPager::new(lines, metrics, max_px, TextKind::Output)),
         }
     }
 
     pub fn is_log(&self) -> bool {
-        self.pager.kind == TextKind::Log
+        matches!(&self.kind, PagerKind::Text(pager) if pager.kind == TextKind::Log)
     }
 
     pub fn is_output(&self) -> bool {
-        self.pager.kind == TextKind::Output
+        matches!(&self.kind, PagerKind::Text(pager) if pager.kind == TextKind::Output)
     }
 
-    pub fn all_text(&self) -> String {
-        self.pager.all_text()
+    pub fn size(&self) -> u64 {
+        match &self.kind {
+            PagerKind::File(pager) => pager.size(),
+            PagerKind::Text(_) => 0,
+        }
+    }
+
+    pub fn all_text(&self) -> Option<String> {
+        match &self.kind {
+            PagerKind::File(_) => None,
+            PagerKind::Text(pager) => Some(pager.all_text()),
+        }
     }
 
     pub fn next_page(
         &mut self,
+        vfs: &VfsManager,
         page: &mut Vec<(String, Rgb888)>,
         page_len: usize,
     ) -> PagerState {
-        self.pager.next_page(page, page_len)
+        match &mut self.kind {
+            PagerKind::File(pager) => pager.next_page(vfs, page, page_len),
+            PagerKind::Text(pager) => pager.next_page(page, page_len),
+        }
     }
 }

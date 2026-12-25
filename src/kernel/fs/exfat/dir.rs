@@ -8,7 +8,8 @@ use super::stream::{Cursor, Stream};
 use super::upcase::UpCase;
 use super::Layout;
 
-const MAX_ENTRIES: u64 = 1_000_000;
+const MAX_ENTRIES: u64 = 4096;
+const MAX_DIR_BYTES: usize = 256 * 1024;
 const MAX_SECONDARY: usize = 18;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,7 +89,9 @@ impl DirWalker {
         if self.cursor.done() {
             return Ok(None);
         }
-        if self.data_len != u64::MAX && self.offset + 32 > self.data_len {
+        if self.data_len != u64::MAX
+            && self.offset.checked_add(32).map_or(true, |end| end > self.data_len)
+        {
             return Ok(None);
         }
         if !self.valid {
@@ -133,6 +136,7 @@ where
 {
     let mut walker = DirWalker::new(stream, *layout);
     let mut seen = 0u64;
+    let mut bytes = 0usize;
     while let Some((pos, entry)) = walker.next_entry(drive)? {
         seen += 1;
         if seen > MAX_ENTRIES {
@@ -143,6 +147,16 @@ where
         }
         if entry[0] == ENTRY_FILE {
             if let Some(set) = read_set(drive, layout, &mut walker, pos, &entry)? {
+                let used = set
+                    .raw
+                    .len()
+                    .saturating_mul(32)
+                    .saturating_add(set.name.len().saturating_mul(2))
+                    .saturating_add(64);
+                bytes = bytes.saturating_add(used);
+                if bytes > MAX_DIR_BYTES {
+                    return Err(FsError::BufferTooSmall);
+                }
                 if !visit(&set)? {
                     break;
                 }
@@ -212,6 +226,9 @@ fn read_set(
     let first_cluster = u32::from_le_bytes(raw[1][20..24].try_into().unwrap());
     let data_len = u64::from_le_bytes(raw[1][24..32].try_into().unwrap());
     let no_fat_chain = flags & FLAG_NO_FAT_CHAIN != 0 && flags & FLAG_ALLOCATION != 0;
+    if data_len > layout.capacity_bytes() {
+        return Err(FsError::Corrupt);
+    }
     if data_len > 0 && !layout.valid_cluster(first_cluster) {
         return Ok(None);
     }
@@ -255,8 +272,10 @@ pub fn read_set_at(
     pos: EntryPos,
 ) -> Result<Option<EntrySet>, FsError> {
     let mut walker = DirWalker::new(stream, *layout);
+    let mut seen = 0u64;
     while let Some((slot, entry)) = walker.next_entry(drive)? {
-        if entry[0] == ENTRY_END {
+        seen += 1;
+        if seen > MAX_ENTRIES || entry[0] == ENTRY_END {
             break;
         }
         if slot == pos && entry[0] == ENTRY_FILE {
@@ -281,7 +300,12 @@ pub fn find_free_run(
     let mut walker = DirWalker::new(stream, *layout);
     let mut slots = Vec::new();
     let mut at_end = false;
+    let mut seen = 0u64;
     while let Some((pos, entry)) = walker.next_entry(drive)? {
+        seen += 1;
+        if seen > MAX_ENTRIES {
+            break;
+        }
         if entry::is_free(&entry) {
             if slots.is_empty() {
                 at_end = entry[0] == ENTRY_END;
@@ -418,6 +442,9 @@ pub fn find_root_attr(
         }
         let first = u32::from_le_bytes(entry[20..24].try_into().unwrap());
         let len = u64::from_le_bytes(entry[24..32].try_into().unwrap());
+        if len > layout.capacity_bytes() || (len > 0 && !layout.valid_cluster(first)) {
+            return Err(FsError::Corrupt);
+        }
         return Ok(Some(RootAttr {
             first_cluster: first,
             data_len: len,

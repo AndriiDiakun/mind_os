@@ -1,6 +1,7 @@
 pub mod acpi;
 pub mod acpi_fadt;
 pub mod acpi_i2c;
+pub mod acpi_table;
 pub mod aml;
 pub mod bootlog;
 pub mod buildinfo;

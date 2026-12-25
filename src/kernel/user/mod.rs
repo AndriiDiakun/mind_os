@@ -8,12 +8,14 @@ pub mod elf;
 pub mod entry;
 pub mod fault;
 pub mod file;
+mod file_buffer;
 pub mod fsops;
 pub mod image;
 pub mod layout;
 pub mod loader;
 pub mod mem;
 pub mod memory;
+pub mod pager;
 pub mod pid;
 pub mod process;
 pub mod sched;
@@ -101,7 +103,7 @@ fn execute(mut process: Process, vfs: Option<&VfsManager>) -> Execution {
                     break;
                 }
             }
-            Event::Exec(_) | Event::Edit(_) | Event::Spawn { .. } | Event::Wait(_) | Event::Exited(_) | Event::Faulted(_) => break,
+            Event::Exec(_) | Event::Edit(_) | Event::Pager(_) | Event::Spawn { .. } | Event::Wait(_) | Event::Exited(_) | Event::Faulted(_) => break,
         }
     }
     output.extend(console::flush_lines());

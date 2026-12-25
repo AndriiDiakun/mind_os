@@ -52,6 +52,7 @@ const EXT_DATA_REGION_OP: u8 = 0x88;
 
 const MAX_PACKAGE_DEPTH: u8 = 4;
 const MAX_PACKAGE_ELEMENTS: usize = 32;
+const MAX_AML_DEPTH: u8 = 64;
 
 pub struct Node {
     pub path: String,
@@ -123,7 +124,7 @@ impl Namespace {
         self.block = block;
         let end = bytes.len();
         let mut scope = Vec::new();
-        self.parse_terms(bytes, HEADER_LENGTH, end, &mut scope, None);
+        self.parse_terms(bytes, HEADER_LENGTH, end, &mut scope, None, 0);
     }
 
     pub fn find(&self, path: &str) -> Option<&Node> {
@@ -208,7 +209,11 @@ impl Namespace {
         end: usize,
         scope: &mut Vec<String>,
         node: Option<usize>,
+        depth: u8,
     ) {
+        if depth > MAX_AML_DEPTH {
+            return;
+        }
         while offset < end {
             let Some(&opcode) = bytes.get(offset) else {
                 return;
@@ -263,6 +268,7 @@ impl Namespace {
                         pkg_end.min(end),
                         &mut child,
                         Some(index),
+                        depth.saturating_add(1),
                     );
                     offset = pkg_end;
                 }
@@ -315,7 +321,14 @@ impl Namespace {
                         continue;
                     };
                     let pkg_end = pkg_end.min(end);
-                    self.parse_terms(bytes, body, pkg_end, scope, node);
+                    self.parse_terms(
+                        bytes,
+                        body,
+                        pkg_end,
+                        scope,
+                        node,
+                        depth.saturating_add(1),
+                    );
                     offset = pkg_end;
                 }
                 NOOP_OP | ZERO_OP | ONE_OP | ONES_OP => offset += 1,
@@ -327,7 +340,7 @@ impl Namespace {
                     Some((_, next)) => offset = next,
                     None => offset += 1,
                 },
-                EXT_OP => match self.parse_extended(bytes, offset, end, scope) {
+                EXT_OP => match self.parse_extended(bytes, offset, end, scope, depth) {
                     Some(next) if next > offset => offset = next,
                     _ => offset += 1,
                 },
@@ -342,6 +355,7 @@ impl Namespace {
         offset: usize,
         end: usize,
         scope: &mut Vec<String>,
+        depth: u8,
     ) -> Option<usize> {
         let extended = *bytes.get(offset + 1)?;
         match extended {
@@ -357,7 +371,14 @@ impl Namespace {
                     path: path_of(&segments),
                 });
                 let mut child = segments;
-                self.parse_terms(bytes, after_name, pkg_end.min(end), &mut child, Some(index));
+                self.parse_terms(
+                    bytes,
+                    after_name,
+                    pkg_end.min(end),
+                    &mut child,
+                    Some(index),
+                    depth.saturating_add(1),
+                );
                 Some(pkg_end)
             }
             EXT_OP_REGION_OP => {
@@ -600,13 +621,20 @@ fn read_data(bytes: &[u8], offset: usize, end: usize, depth: u8) -> Option<(Data
         BUFFER_OP => {
             let (pkg_end, body) = pkg_length(bytes, offset + 1)?;
             let pkg_end = pkg_end.min(end);
-            let (size, data_start) = read_data(bytes, body, pkg_end, depth)?;
+            if depth >= MAX_PACKAGE_DEPTH || body > pkg_end {
+                return Some((Data::Other, pkg_end));
+            }
+            let (size, data_start) = read_data(bytes, body, pkg_end, depth + 1)?;
+            if data_start > pkg_end {
+                return Some((Data::Other, pkg_end));
+            }
             let size = match size {
                 Data::Integer(value) => value as usize,
                 _ => pkg_end.saturating_sub(data_start),
             };
             let data_end = data_start.saturating_add(size).min(pkg_end);
-            Some((Data::Buffer(bytes[data_start..data_end].to_vec()), pkg_end))
+            let value = bytes.get(data_start..data_end)?.to_vec();
+            Some((Data::Buffer(value), pkg_end))
         }
         PACKAGE_OP | VAR_PACKAGE_OP => {
             let (pkg_end, body) = pkg_length(bytes, offset + 1)?;
@@ -760,8 +788,21 @@ mod tests {
     use super::*;
 
     fn pkglen(payload: usize) -> Vec<u8> {
-        assert!(payload < 0x3F);
-        vec![(payload + 1) as u8]
+        let value = payload + 1;
+        if value <= 0x3F {
+            return vec![value as u8];
+        }
+        let two = payload + 2;
+        if two <= 0xFFF {
+            return vec![0x40 | (two & 0x0F) as u8, (two >> 4) as u8];
+        }
+        let three = payload + 3;
+        assert!(three <= 0xFFFFF);
+        vec![
+            0x80 | (three & 0x0F) as u8,
+            ((three >> 4) & 0xFF) as u8,
+            ((three >> 12) & 0xFF) as u8,
+        ]
     }
 
     fn absolute(segments: &[&str]) -> Vec<u8> {
@@ -933,6 +974,39 @@ mod tests {
         let node = namespace.find("\\TPD0").expect("device");
         assert!(node.crs.is_none());
         assert!(node.crs_method);
+    }
+
+    #[test]
+    fn rejects_reversed_buffer_bounds() {
+        let mut bytes = header();
+        bytes.extend_from_slice(&[NAME_OP, ROOT_CHAR, b'A', b'B', b'C', b'D', BUFFER_OP, 0x00, STRING_PREFIX]);
+        let mut namespace = Namespace::new();
+        namespace.parse_block(0, &bytes);
+    }
+
+    #[test]
+    fn caps_deep_scope_and_buffer_nesting() {
+        let mut body = name(&["_ADR"], &dword(0x0015_0000));
+        for _ in 0..256 {
+            body = scope(&absolute(&["_SB_"]), &body);
+        }
+        let namespace = parse_tree(&body);
+        assert!(namespace.find("\\_SB_").is_some());
+
+        let mut nested = vec![ZERO_OP];
+        for _ in 0..4096 {
+            let mut wrapped = vec![BUFFER_OP];
+            let payload = nested;
+            wrapped.extend(pkglen(payload.len()));
+            wrapped.extend_from_slice(&payload);
+            nested = wrapped;
+        }
+        let tree = name(&["_CRS"], &nested);
+        let mut bytes = header();
+        bytes.extend_from_slice(&tree);
+        let mut namespace = Namespace::new();
+        namespace.parse_block(0, &bytes);
+        assert!(namespace.find("\\_CRS").is_none());
     }
 
     #[test]

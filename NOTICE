@@ -17,7 +17,7 @@ Attribution
 Redistributing this software or a modified version of it means keeping this
 notice, the LICENSE file and the copyright line above. The boot screen shows
 
-    Mind OS 0.1.0 | GPL-3.0-only | (C) 2026 Andrii Diakun
+    Mind OS 1.0.1 | GPL-3.0-only | (C) 2026 Andrii Diakun
 
 and the terminal command `about` prints the same legal notice, together with
 the source location and the no-warranty statement.
@@ -47,5 +47,5 @@ GPL version 3; the full texts ship with the crates.
 The bitmap fonts rendered by u8g2-fonts come from the u8g2 project and are
 distributed under the BSD licence of that project.
 
-Documentation, screenshots and concepts are licensed separately, under
-CC BY 4.0 — see LICENSES.md.
+Screenshots, photos and concepts are licensed under CC BY 4.0; documentation
+and the technical report are licensed as listed in LICENSES.md.

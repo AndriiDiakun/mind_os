@@ -11,7 +11,7 @@ use crate::kernel::drivers::block::{BlockDevice, SECTOR_SIZE};
 use crate::kernel::drivers::cpu::CpuInfo;
 use crate::kernel::drivers::keymap::{self, KeyboardLayout};
 use crate::kernel::drivers::usb;
-use crate::kernel::fs::{err_text, parse_drive_id, FsError, VfsManager};
+use crate::kernel::fs::{err_text, parse_drive_id, FsError, OpenFile, VfsManager};
 use crate::kernel::install;
 use crate::kernel::lm::{self, report, LmError};
 use crate::kernel::memory::KERNEL_HEAP_SIZE;
@@ -33,6 +33,7 @@ pub enum CommandOutput {
     Single(String, Rgb888),
     Multiple(Vec<(String, Rgb888)>),
     Clear,
+    StartFilePager { path: String, handle: OpenFile },
     StartLogPager { lines: Vec<String> },
     StartEditor { path: String, content: Vec<u8> },
     StartUser,
@@ -47,9 +48,8 @@ fn error(text: &'static str) -> CommandOutput {
 }
 
 const PATH_LIMIT: usize = 48;
-const CAT_LIMIT: u64 = EDITOR_MAX_BYTES as u64;
 
-fn clamp_path(path: &str, max: usize) -> String {
+pub(super) fn clamp_path(path: &str, max: usize) -> String {
     let chars: Vec<char> = path.chars().collect();
     if chars.len() <= max {
         return String::from(path);
@@ -104,20 +104,13 @@ fn list_command(vfs: &VfsManager, target: Option<&str>) -> CommandOutput {
 }
 
 fn cat_command(vfs: &VfsManager, target: &str) -> CommandOutput {
-    let data = match vfs.read_file(target, CAT_LIMIT) {
-        Ok(data) => data,
-        Err(err) => return error(err_text(err)),
-    };
-    let mut heading = String::from(tr(Msg::CatHeaderPrefix));
-    heading.push_str(&clamp_path(target, PATH_LIMIT));
-    let mut output = vec![(heading, theme::mauve())];
-    if data.is_empty() {
-        output.push((String::from(tr(Msg::EmptyFile)), theme::overlay()));
-        return CommandOutput::Multiple(output);
+    match vfs.open_handle(target) {
+        Ok(handle) => CommandOutput::StartFilePager {
+            path: clamp_path(target, PATH_LIMIT),
+            handle,
+        },
+        Err(err) => error(err_text(err)),
     }
-    let text = String::from_utf8_lossy(&data);
-    output.extend(text.lines().map(|line| (String::from(line), theme::text())));
-    CommandOutput::Multiple(output)
 }
 
 fn split_write_args(rest: &str) -> Option<(String, String)> {

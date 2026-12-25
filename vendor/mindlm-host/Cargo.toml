@@ -1,0 +1,17 @@
+[package]
+name = "mindlm-host"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Host measurement CLI for mindlm-core"
+
+[dependencies]
+mindlm-core = { path = "../mindlm-core" }
+
+[workspace]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"

@@ -1,7 +1,7 @@
 import struct
 from datetime import datetime
 
-from scripts.config import USER_PROGRAMS
+from scripts.config import APPS_DIR, USER_PROGRAMS
 
 SECTOR = 512
 SECTORS_PER_CLUSTER = 1
@@ -231,13 +231,9 @@ def place_data(image: bytearray, node: Node) -> None:
         place_data(image, child)
 
 
-def demo_files(config, extra=()) -> list[tuple[str, bytes]]:
+def demo_files(config, extra=(), test_files: bool = True) -> list[tuple[str, bytes]]:
     efi_path = config.efi_binary()
     efi_bytes = efi_path.read_bytes() if efi_path.is_file() else b""
-    biglog = "\n".join(
-        f"line {i:06d}: mind_os streaming cat pager test, heap-safe reading of arbitrarily large FAT files"
-        for i in range(5000)
-    ).encode("ascii") + b"\n"
     binary = bytes(range(256)) * 256
     ukr = (
         "Кирилична назва файлу для перевірки LFN та шрифту.\n"
@@ -249,29 +245,34 @@ def demo_files(config, extra=()) -> list[tuple[str, bytes]]:
         "This English line verifies Latin rendering inside an LFN file.\n"
     ).encode("utf-8-sig")
     readme = "Вітаємо у файловій системі Mind OS!\nПряме читання секторів ATA PIO та FAT працює успішно.\n".encode("utf-8")
-    cfg = "OS=mind_os\nVERSION=1.0.0\nARCH=x86_64\nMODE=Ring3\nVFS=FAT32\n".encode("ascii")
-    fragmented_line = b"fragmented chain: mind_os follows FAT links across gaps\n"
-    fragmented = fragmented_line * (4_000_000 // len(fragmented_line))
+    cfg = "OS=mind_os\nVERSION=1.0.1\nARCH=x86_64\nMODE=Ring3\nVFS=FAT32\n".encode("ascii")
     files = [
         ("EFI/BOOT/BOOTX64.EFI", efi_bytes),
         ("README.TXT", readme),
         ("SYSTEM.CFG", cfg),
-        ("BIGLOG.TXT", biglog),
         ("BINARY.BIN", binary),
         ("Протокол запуску ядра.txt", ukr),
         ("My Long File Name.txt", lfn),
-        ("FRAGMENTED.BIN", fragmented),
     ]
+    if test_files:
+        biglog = "\n".join(
+            f"line {i:06d}: mind_os streaming cat pager test, heap-safe reading of arbitrarily large FAT files"
+            for i in range(5000)
+        ).encode("ascii") + b"\n"
+        fragmented_line = b"fragmented chain: mind_os follows FAT links across gaps\n"
+        fragmented = fragmented_line * (4_000_000 // len(fragmented_line))
+        files.append(("BIGLOG.TXT", biglog))
+        files.append(("FRAGMENTED.BIN", fragmented))
     for name, attribute in USER_PROGRAMS:
         program = getattr(config, attribute)
         if program.is_file():
-            files.append((name, program.read_bytes()))
+            files.append((f"{APPS_DIR}/{name}", program.read_bytes()))
     return files + list(extra)
 
 
-def build_tree(config, extra=(), base=None) -> Node:
+def build_tree(config, extra=(), base=None, test_files: bool = True) -> Node:
     root = Node("", True)
-    files = demo_files(config) if base is None else list(base)
+    files = demo_files(config, test_files=test_files) if base is None else list(base)
     for path, data in files + list(extra):
         parts = path.split("/")
         node = root
@@ -324,8 +325,8 @@ def build_fsinfo() -> bytes:
     return bytes(fsinfo)
 
 
-def build_fs_bytes(config, extra=(), base=None) -> bytes:
-    root = build_tree(config, extra, base)
+def build_fs_bytes(config, extra=(), base=None, test_files: bool = True) -> bytes:
+    root = build_tree(config, extra, base, test_files)
     link_parents(root, None)
     assign_clusters(root, [ROOT_CLUSTER])
     when = dos_datetime(datetime.now())
@@ -352,8 +353,8 @@ def build_fs_bytes(config, extra=(), base=None) -> bytes:
     return bytes(image)
 
 
-def build_image(out_path, config, extra=(), base=None) -> None:
-    image = build_fs_bytes(config, extra, base)
+def build_image(out_path, config, extra=(), base=None, test_files: bool = True) -> None:
+    image = build_fs_bytes(config, extra, base, test_files)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(image)
     print(f"FAT32 image written: {out_path} ({len(image)} bytes)")
@@ -362,8 +363,8 @@ def build_image(out_path, config, extra=(), base=None) -> None:
 PARTITION_START_LBA = 2048
 
 
-def build_disk_image(out_path, config, extra=(), signature=0x19991024, base=None) -> None:
-    fs = build_fs_bytes(config, extra, base)
+def build_disk_image(out_path, config, extra=(), signature=0x19991024, base=None, test_files: bool = True) -> None:
+    fs = build_fs_bytes(config, extra, base, test_files)
     fs_sectors = len(fs) // SECTOR
     disk = bytearray((PARTITION_START_LBA + fs_sectors) * SECTOR)
 

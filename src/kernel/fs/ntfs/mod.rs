@@ -27,7 +27,8 @@ const ROOT_RECORD: u64 = 5;
 const VOLUME_RECORD: u64 = 3;
 const UPCASE_RECORD: u64 = 10;
 const UPCASE_BYTES: u64 = 128 * 1024;
-const MAX_INDEX_BLOCKS: u64 = 1_000_000;
+const MAX_INDEX_BLOCKS: u64 = 4096;
+const MAX_INDEX_ENTRIES: usize = 2048;
 const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x1000_0000;
 const NAMESPACE_DOS: u8 = 2;
 const NODE_RECORD_MASK: u64 = 0x0000_FFFF_FFFF_FFFF;
@@ -41,11 +42,11 @@ pub struct Ntfs {
     cache: RefCell<Option<(u64, FileRecord)>>,
 }
 
-pub fn volume_label_at(drive: &dyn BlockDevice, part_start: u32) -> Option<String> {
+pub fn volume_label_at(drive: &dyn BlockDevice, part_start: u32, part_total: u32) -> Option<String> {
     let mut sector = [0u8; 512];
     drive.read_sector(part_start, &mut sector).ok()?;
     let boot = boot::parse(&sector).ok()?;
-    let mft = Mft::open(drive, part_start, &boot).ok()?;
+    let mft = Mft::open(drive, part_start, part_total, &boot).ok()?;
     let mut raw = mft.read_record(drive, part_start, VOLUME_RECORD).ok()?;
     let record = record::parse(&mut raw, boot.bytes_per_sector).ok()?;
     let attr = record
@@ -70,7 +71,7 @@ impl Ntfs {
         let mut sector = [0u8; 512];
         drive.read_sector(part_start, &mut sector)?;
         let boot = boot::parse(&sector)?;
-        let mft = Mft::open(drive, part_start, &boot)?;
+        let mft = Mft::open(drive, part_start, part_total, &boot)?;
         let mut fs = Self {
             part_start,
             part_total,
@@ -124,6 +125,7 @@ impl Ntfs {
         let got = runlist::read_at(
             drive,
             self.part_start,
+            self.part_total,
             self.boot.cluster_size,
             &non_resident.runs,
             0,
@@ -157,6 +159,9 @@ impl Ntfs {
         if let Some(root) = attr::index_root(&record) {
             let value = root.resident.as_deref().ok_or(FsError::Corrupt)?;
             out.extend(index::parse_root(value)?);
+            if out.len() > MAX_INDEX_ENTRIES {
+                return Err(FsError::BufferTooSmall);
+            }
         }
         let mut skipped = 0u32;
         if let Some(allocation) = attr::index_allocation(&record) {
@@ -186,6 +191,7 @@ impl Ntfs {
                 let got = runlist::read_at(
                     drive,
                     self.part_start,
+                    self.part_total,
                     self.boot.cluster_size,
                     &non_resident.runs,
                     offset,
@@ -197,7 +203,12 @@ impl Ntfs {
                     continue;
                 }
                 match index::parse_block(&mut buf, self.boot.bytes_per_sector) {
-                    Ok(entries) => out.extend(entries),
+                    Ok(entries) => {
+                        if out.len().saturating_add(entries.len()) > MAX_INDEX_ENTRIES {
+                            return Err(FsError::BufferTooSmall);
+                        }
+                        out.extend(entries);
+                    }
                     Err(FsError::Corrupt) => skipped += 1,
                     Err(err) => return Err(err),
                 }
@@ -325,7 +336,7 @@ impl FileSystem for Ntfs {
         if record.base_ref != 0 {
             return Err(FsError::UnsupportedFeature);
         }
-        let reader = file::NtfsReader::open(&record, self.part_start, &self.boot)?;
+        let reader = file::NtfsReader::open(&record, self.part_start, self.part_total, &self.boot)?;
         Ok(Box::new(reader))
     }
 }

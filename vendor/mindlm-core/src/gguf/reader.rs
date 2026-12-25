@@ -39,7 +39,11 @@ impl<'a, S: TensorSource + ?Sized> Cursor<'a, S> {
         if available == 0 {
             return Err(GgufError::Truncated);
         }
-        let want = (available as usize).min(BUFFER_BYTES);
+        let want = if available >= BUFFER_BYTES as u64 {
+            BUFFER_BYTES
+        } else {
+            available as usize
+        };
         if self.buffer.len() < want {
             self.buffer.resize(want, 0);
         }

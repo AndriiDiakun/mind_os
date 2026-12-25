@@ -620,7 +620,7 @@ pub fn kernel_main(boot_info: BootInfo) -> ! {
                     let lines = bootlog::freeze();
                     if verbose && !lines.is_empty() {
                         terminal.push_line(String::from(tr(Msg::BootDiagTitle)), Rgb888::new(137, 220, 235));
-                        terminal.start_log_pager(lines, auto_diagnostics);
+                        terminal.start_log_pager(lines, auto_diagnostics, vfs);
                         diag_page_tick = ticks();
                     }
                 }
@@ -671,7 +671,7 @@ pub fn kernel_main(boot_info: BootInfo) -> ! {
                         hotplug_now.saturating_add(MEM_TRACE_STEP_MS)
                     };
                 }
-                let mut mouse = usb::poll_mouse();
+                let mut mouse = usb::poll_mouse(screen_w, screen_h);
                 mouse.absorb(ps2_mouse::poll());
                 mouse.absorb(i2c_hid::poll());
                 if mouse.reports != last_mouse_reports {
@@ -683,7 +683,7 @@ pub fn kernel_main(boot_info: BootInfo) -> ! {
                 pointer.set_buttons(mouse.buttons);
                 let wheel = pointer.take_wheel();
                 if wheel != 0 {
-                    terminal.scroll_by(wheel);
+                    terminal.scroll_by(wheel, vfs);
                 }
                 terminal.pointer(
                     pointer.x(),
@@ -730,7 +730,7 @@ pub fn kernel_main(boot_info: BootInfo) -> ! {
                     };
                     last_input = uptime_ms();
                     if terminal.session_active() {
-                        if terminal.text_editor_active() {
+                        if terminal.text_editor_active() || terminal.pager_active() {
                             terminal.handle_key(key, &cpu_info, &boot_info, vfs, &mut display);
                         } else if key == Key::Escape {
                             if terminal.chat_session() {
@@ -757,6 +757,9 @@ pub fn kernel_main(boot_info: BootInfo) -> ! {
                     ended = terminal.tick_session();
                     if let Some(job) = user::sched::take_edit_job() {
                         terminal.start_user_edit(job);
+                    }
+                    if let Some(job) = user::sched::take_pager_job() {
+                        terminal.start_user_pager(job, vfs);
                     }
                     if ended.is_none() && terminal.watchdog_expired() {
                         bootlog::log("USER: chat watchdog forced exit\n");
@@ -874,7 +877,7 @@ pub fn kernel_main(boot_info: BootInfo) -> ! {
                         ready
                     };
                     if advance {
-                        terminal.advance_pager();
+                        terminal.advance_pager(vfs);
                     }
                 }
 

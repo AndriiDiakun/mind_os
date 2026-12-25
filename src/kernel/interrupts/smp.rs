@@ -203,15 +203,20 @@ pub fn init(rsdp: u64) {
 }
 
 fn collect(madt: u64) -> Vec<u32> {
-    let length = acpi::read_table_u32(madt, 4) as usize;
+    let Some(length) = acpi::table_length(acpi::read_table_u32(madt, 4), MADT_ENTRIES_OFFSET) else {
+        return Vec::new();
+    };
     let mut ids = Vec::new();
     let mut offset = MADT_ENTRIES_OFFSET;
-    while offset + 2 <= length {
+    while crate::kernel::utils::acpi_table::entry_end(offset, 2, length).is_some() {
         let entry_type = acpi::read_table_u8(madt, offset);
         let entry_len = acpi::read_table_u8(madt, offset + 1) as usize;
-        if entry_len < 2 || offset + entry_len > length {
+        if entry_len < 2 {
             break;
         }
+        let Some(next) = crate::kernel::utils::acpi_table::entry_end(offset, entry_len, length) else {
+            break;
+        };
         let entry = madt + offset as u64;
         match entry_type {
             0 if entry_len >= 8 => {
@@ -226,7 +231,7 @@ fn collect(madt: u64) -> Vec<u32> {
             }
             _ => {}
         }
-        offset += entry_len;
+        offset = next;
     }
     ids
 }

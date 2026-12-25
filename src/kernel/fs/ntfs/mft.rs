@@ -11,26 +11,44 @@ pub struct Mft {
     pub record_size: u32,
     pub cluster_size: u32,
     pub data_size: u64,
+    part_total: u32,
     runs: Vec<Run>,
     resident: Option<Vec<u8>>,
 }
 
 impl Mft {
-    pub fn open(drive: &dyn BlockDevice, part_start: u32, boot: &Boot) -> Result<Self, FsError> {
-        if boot.mft_record_size % 512 != 0 {
+    pub fn open(
+        drive: &dyn BlockDevice,
+        part_start: u32,
+        part_total: u32,
+        boot: &Boot,
+    ) -> Result<Self, FsError> {
+        if boot.mft_record_size % 512 != 0 || part_total == 0 {
             return Err(FsError::UnsupportedFeature);
         }
+        let partition_end = (part_start as u64)
+            .checked_add(part_total as u64)
+            .ok_or(FsError::Corrupt)?;
         let byte_offset = boot
             .mft_lcn
             .checked_mul(boot.cluster_size as u64)
             .ok_or(FsError::Corrupt)?;
-        let absolute = part_start as u64 * 512 + byte_offset;
+        let absolute = (part_start as u64)
+            .checked_mul(512)
+            .and_then(|bytes| bytes.checked_add(byte_offset))
+            .ok_or(FsError::Corrupt)?;
         if absolute % 512 != 0 {
             return Err(FsError::Corrupt);
         }
         let sector = absolute / 512;
         let count = boot.mft_record_size / 512;
-        if sector + count as u64 > u32::MAX as u64 {
+        let Some(end_sector) = sector.checked_add(count as u64) else {
+            return Err(FsError::UnsupportedFeature);
+        };
+        if end_sector > partition_end {
+            return Err(FsError::Corrupt);
+        }
+        if end_sector > u32::MAX as u64 {
             return Err(FsError::UnsupportedFeature);
         }
         let mut raw = vec![0u8; boot.mft_record_size as usize];
@@ -42,6 +60,7 @@ impl Mft {
                 record_size: boot.mft_record_size,
                 cluster_size: boot.cluster_size,
                 data_size: non_resident.data_size,
+                part_total,
                 runs: non_resident.runs.clone(),
                 resident: None,
             })
@@ -50,6 +69,7 @@ impl Mft {
                 record_size: boot.mft_record_size,
                 cluster_size: boot.cluster_size,
                 data_size: value.len() as u64,
+                part_total,
                 runs: Vec::new(),
                 resident: Some(value.clone()),
             })
@@ -72,7 +92,9 @@ impl Mft {
         }
         let mut buf = vec![0u8; self.record_size as usize];
         if let Some(resident) = &self.resident {
-            let end = offset + buf.len() as u64;
+            let end = offset
+                .checked_add(buf.len() as u64)
+                .ok_or(FsError::Corrupt)?;
             if end > resident.len() as u64 {
                 return Err(FsError::Corrupt);
             }
@@ -81,6 +103,7 @@ impl Mft {
             let got = runlist::read_at(
                 drive,
                 part_start,
+                self.part_total,
                 self.cluster_size,
                 &self.runs,
                 offset,

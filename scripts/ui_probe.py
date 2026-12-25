@@ -348,7 +348,7 @@ def main() -> int:
                 time.sleep(1.5)
                 shot(monitor, shots_dir, 17, "ring3_restarted")
 
-                send_text(monitor, "run hello.elf\n")
+                send_text(monitor, "run hello.mxe\n")
                 time.sleep(3.0)
                 send_text(monitor, "pwd\n")
                 time.sleep(0.8)
@@ -429,6 +429,25 @@ def main() -> int:
                 monitor.command("sendkey ret")
                 time.sleep(0.9)
                 shot(monitor, shots_dir, 29, "ring3_history")
+
+                send_text(monitor, "cat BIGLOG.TXT\n")
+                time.sleep(1.2)
+                shot(monitor, shots_dir, 30, "ring3_cat_pager_first")
+                send_text(monitor, " ")
+                time.sleep(0.8)
+                shot(monitor, shots_dir, 31, "ring3_cat_pager_next")
+                send_text(monitor, "q")
+                time.sleep(0.8)
+                shot(monitor, shots_dir, 32, "ring3_cat_pager_quit")
+
+                send_text(monitor, "chat TEST.GGUF -n 16 --log CHATLOG.TXT\n")
+                time.sleep(2.0)
+                send_text(monitor, "hi\n")
+                time.sleep(3.0)
+                shot(monitor, shots_dir, 33, "ring3_chat_after_answer")
+                send_text(monitor, "\n")
+                time.sleep(1.0)
+                shot(monitor, shots_dir, 34, "ring3_chat_exit")
 
             try:
                 monitor.command("quit")

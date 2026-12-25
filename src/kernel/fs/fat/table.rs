@@ -3,6 +3,7 @@ use crate::kernel::drivers::block::BlockDevice;
 use crate::kernel::fs::FsError;
 use super::{
     FatFs, FAT16_EOC, FAT16_EOC_MIN, FAT32_EOC, FAT32_EOC_MIN, FAT32_VALUE_MASK, FAT_ENTRY_FREE,
+    MAX_CHAIN_CLUSTERS,
 };
 
 const FAT_UPDATE_BATCH: usize = 512;
@@ -24,14 +25,17 @@ impl FatFs {
         }
     }
 
-    fn fat_entry_loc(&self, cluster: u32) -> (u32, usize) {
-        if self.is_fat32 {
-            let offset = cluster as usize * 4;
-            (self.fat_start_lba + (offset / 512) as u32, offset % 512)
-        } else {
-            let offset = cluster as usize * 2;
-            (self.fat_start_lba + (offset / 512) as u32, offset % 512)
+    fn fat_entry_loc(&self, cluster: u32) -> Result<(u32, usize), FsError> {
+        if cluster >= self.cluster_limit() {
+            return Err(FsError::Corrupt);
         }
+        let width = if self.is_fat32 { 4u64 } else { 2u64 };
+        let offset = cluster as u64 * width;
+        let lba = self
+            .fat_start_lba
+            .checked_add((offset / 512) as u32)
+            .ok_or(FsError::Corrupt)?;
+        Ok((lba, (offset % 512) as usize))
     }
 
     pub(crate) fn read_fat_entry_cached(
@@ -40,7 +44,7 @@ impl FatFs {
         cluster: u32,
         cache: &mut Option<(u32, [u8; 512])>,
     ) -> Result<u32, FsError> {
-        let (lba, offset) = self.fat_entry_loc(cluster);
+        let (lba, offset) = self.fat_entry_loc(cluster)?;
         let fresh = cache.as_ref().map_or(true, |(cached, _)| *cached != lba);
         if fresh {
             let mut data = [0u8; 512];
@@ -66,7 +70,7 @@ impl FatFs {
         cluster: u32,
         value: u32,
     ) -> Result<(), FsError> {
-        let (lba, offset) = self.fat_entry_loc(cluster);
+        let (lba, offset) = self.fat_entry_loc(cluster)?;
         let mut buf = [0u8; 512];
         drive.read_sector(lba, &mut buf)?;
         if self.is_fat32 {
@@ -82,7 +86,11 @@ impl FatFs {
             buf[offset..offset + 2].copy_from_slice(&(value as u16).to_le_bytes());
         }
         for copy in 0..self.num_fats {
-            drive.write_sector(lba + copy * self.sectors_per_fat, &buf)?;
+            let copy_lba = copy
+                .checked_mul(self.sectors_per_fat)
+                .and_then(|offset| lba.checked_add(offset))
+                .ok_or(FsError::Corrupt)?;
+            drive.write_sector(copy_lba, &buf)?;
         }
         Ok(())
     }
@@ -98,7 +106,7 @@ impl FatFs {
         let first = start.max(2);
         let mut sector_start = first - first % step;
         while sector_start < limit {
-            let (lba, _) = self.fat_entry_loc(sector_start);
+            let (lba, _) = self.fat_entry_loc(sector_start)?;
             drive.read_sector(lba, &mut buf)?;
             for i in 0..step {
                 let cluster = sector_start + i;
@@ -154,7 +162,7 @@ impl FatFs {
         let mut buf = [0u8; 512];
         let mut sector_start = first - first % step;
         while sector_start < limit && out.len() < target {
-            let (lba, _) = self.fat_entry_loc(sector_start);
+            let (lba, _) = self.fat_entry_loc(sector_start)?;
             drive.read_sector(lba, &mut buf)?;
             for i in 0..step {
                 let cluster = sector_start + i;
@@ -209,15 +217,15 @@ impl FatFs {
         if updates.is_empty() {
             return Ok(());
         }
-        updates.sort_unstable_by_key(|&(cluster, _)| self.fat_entry_loc(cluster).0);
+        updates.sort_unstable_by_key(|&(cluster, _)| cluster);
         let mut buf = [0u8; 512];
         let mut index = 0usize;
         while index < updates.len() {
-            let lba = self.fat_entry_loc(updates[index].0).0;
+            let lba = self.fat_entry_loc(updates[index].0)?.0;
             drive.read_sector(lba, &mut buf)?;
             while index < updates.len() {
                 let (cluster, value) = updates[index];
-                let (entry_lba, offset) = self.fat_entry_loc(cluster);
+                let (entry_lba, offset) = self.fat_entry_loc(cluster)?;
                 if entry_lba != lba {
                     break;
                 }
@@ -236,7 +244,11 @@ impl FatFs {
                 index += 1;
             }
             for copy in 0..self.num_fats {
-                drive.write_sector(lba + copy * self.sectors_per_fat, &buf)?;
+                let copy_lba = copy
+                    .checked_mul(self.sectors_per_fat)
+                    .and_then(|offset| lba.checked_add(offset))
+                    .ok_or(FsError::Corrupt)?;
+                drive.write_sector(copy_lba, &buf)?;
             }
         }
         Ok(())
@@ -247,6 +259,9 @@ impl FatFs {
         drive: &dyn BlockDevice,
         needed: usize,
     ) -> Result<Option<Vec<u32>>, FsError> {
+        if needed > MAX_CHAIN_CLUSTERS {
+            return Err(FsError::NoSpace);
+        }
         let clusters = self.take_free_clusters(drive, needed)?;
         if clusters.len() < needed {
             return Ok(None);
@@ -268,8 +283,11 @@ impl FatFs {
     }
 
     pub(crate) fn free_chain(&self, drive: &dyn BlockDevice, first: u32) -> Result<(), FsError> {
-        if first < 2 {
+        if first == 0 {
             return Ok(());
+        }
+        if !self.valid_cluster(first) {
+            return Err(FsError::Corrupt);
         }
         let mut cache = None;
         if self.read_fat_entry_cached(drive, first, &mut cache)? == FAT_ENTRY_FREE {
@@ -277,9 +295,12 @@ impl FatFs {
         }
         let mut updates: Vec<(u32, u32)> = Vec::with_capacity(FAT_UPDATE_BATCH);
         let mut cur = first;
-        for _ in 0..self.cluster_count {
-            if cur < 2 {
-                break;
+        let mut power = 1u32;
+        let mut lam = 0u32;
+        let mut tortoise = first;
+        while cur >= 2 {
+            if !self.valid_cluster(cur) {
+                return Err(FsError::Corrupt);
             }
             let next = self.read_fat_entry_cached(drive, cur, &mut cache)?;
             updates.push((cur, FAT_ENTRY_FREE));
@@ -287,10 +308,22 @@ impl FatFs {
                 self.apply_fat_updates(drive, &mut updates)?;
                 updates.clear();
             }
-            if self.is_eoc(next) || next < 2 {
+            if self.is_eoc(next) || next == 0 {
                 break;
             }
+            if !self.valid_cluster(next) {
+                return Err(FsError::Corrupt);
+            }
             cur = next;
+            lam += 1;
+            if cur == tortoise {
+                return Err(FsError::Corrupt);
+            }
+            if lam == power {
+                tortoise = cur;
+                power = power.saturating_mul(2);
+                lam = 0;
+            }
         }
         self.apply_fat_updates(drive, &mut updates)
     }
@@ -301,13 +334,44 @@ impl FatFs {
         first: u32,
         limit: usize,
     ) -> Result<Vec<u32>, FsError> {
-        let mut chain = Vec::with_capacity(limit.min(4096));
+        if first == 0 || limit == 0 {
+            return Ok(Vec::new());
+        }
+        if !self.valid_cluster(first) {
+            return Err(FsError::Corrupt);
+        }
+        if limit > MAX_CHAIN_CLUSTERS {
+            return Err(FsError::NoSpace);
+        }
+        let max = limit.min(self.cluster_count as usize);
+        let mut chain = Vec::with_capacity(max.min(4096));
         let mut cache = None;
         let mut cur = first;
-        while chain.len() < limit && cur >= 2 {
+        let mut power = 1usize;
+        let mut lam = 0usize;
+        let mut tortoise = first;
+        for _ in 0..max {
+            if !self.valid_cluster(cur) {
+                return Err(FsError::Corrupt);
+            }
             chain.push(cur);
             let next = self.read_fat_entry_cached(drive, cur, &mut cache)?;
-            cur = if self.is_eoc(next) || next < 2 { 0 } else { next };
+            if self.is_eoc(next) || next == 0 {
+                break;
+            }
+            if !self.valid_cluster(next) {
+                return Err(FsError::Corrupt);
+            }
+            cur = next;
+            lam += 1;
+            if cur == tortoise {
+                return Err(FsError::Corrupt);
+            }
+            if lam == power {
+                tortoise = cur;
+                power = power.saturating_mul(2);
+                lam = 0;
+            }
         }
         Ok(chain)
     }
@@ -322,7 +386,7 @@ impl FatFs {
         while sector * entries_per_sector < limit {
             let needed = (limit - sector * entries_per_sector).div_ceil(entries_per_sector);
             let count = needed.min(32);
-            let (lba, _) = self.fat_entry_loc(sector * entries_per_sector);
+            let (lba, _) = self.fat_entry_loc(sector * entries_per_sector)?;
             buf.clear();
             buf.resize(count as usize * 512, 0);
             drive.read_sectors(lba, count, &mut buf)?;

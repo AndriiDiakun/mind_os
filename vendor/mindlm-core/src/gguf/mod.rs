@@ -18,8 +18,10 @@ pub const MAX_DIMENSIONS: usize = 4;
 const MAGIC: u32 = 0x4655_4747;
 const MAX_STRING_BYTES: u64 = 1 << 20;
 const MAX_ARRAY_ELEMENTS: u64 = 1 << 32;
-const MAX_TENSORS: u64 = 1 << 20;
-const MAX_METADATA: u64 = 1 << 16;
+const MAX_TENSORS: u64 = 1 << 12;
+const MAX_METADATA: u64 = 1 << 12;
+const MIN_TENSOR_RECORD_BYTES: u64 = 32;
+const MIN_METADATA_RECORD_BYTES: u64 = 12;
 const MAX_DEPTH: u8 = 4;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -154,6 +156,12 @@ impl<S: TensorSource> Gguf<S> {
         if metadata_count > MAX_METADATA {
             return Err(GgufError::TooManyMetadata(metadata_count));
         }
+        let source_len = source.len();
+        if metadata_count > source_len / MIN_METADATA_RECORD_BYTES
+            || tensor_count > source_len / MIN_TENSOR_RECORD_BYTES
+        {
+            return Err(GgufError::Truncated);
+        }
 
         let mut metadata = Vec::with_capacity(metadata_count as usize);
         for _ in 0..metadata_count {
@@ -196,7 +204,8 @@ impl<S: TensorSource> Gguf<S> {
             return Err(GgufError::BadAlignment(alignment));
         }
 
-        let data_offset = align_up(cursor.position(), alignment);
+        let data_offset =
+            align_up(cursor.position(), alignment).ok_or(GgufError::BadAlignment(alignment))?;
         if data_offset > source.len() {
             return Err(GgufError::Truncated);
         }
@@ -326,7 +335,7 @@ impl<S: TensorSource> Gguf<S> {
         }
         let mut cursor = Cursor::new(&self.source);
         cursor.seek(data)?;
-        let mut out = Vec::with_capacity(len.min(MAX_ARRAY_ELEMENTS) as usize);
+        let mut out = Vec::with_capacity(len.min(1024) as usize);
         for _ in 0..len {
             out.push(cursor.read_string(MAX_STRING_BYTES)?);
         }
@@ -343,7 +352,7 @@ impl<S: TensorSource> Gguf<S> {
         }
         let mut cursor = Cursor::new(&self.source);
         cursor.seek(data)?;
-        let mut out = Vec::with_capacity(len.min(MAX_ARRAY_ELEMENTS) as usize);
+        let mut out = Vec::with_capacity(len.min(1024) as usize);
         for _ in 0..len {
             out.push(cursor.read_i32()?);
         }
@@ -377,8 +386,13 @@ impl<'a> Gguf<&'a [u8]> {
     }
 }
 
-fn align_up(value: u64, alignment: u64) -> u64 {
-    value.div_ceil(alignment) * alignment
+fn align_up(value: u64, alignment: u64) -> Option<u64> {
+    let remainder = value % alignment;
+    if remainder == 0 {
+        Some(value)
+    } else {
+        value.checked_add(alignment - remainder)
+    }
 }
 
 fn read_value<S: TensorSource + ?Sized>(
@@ -587,9 +601,32 @@ mod tests {
 
     #[test]
     fn alignment_rounds_up() {
-        assert_eq!(align_up(0, 32), 0);
-        assert_eq!(align_up(1, 32), 32);
-        assert_eq!(align_up(32, 32), 32);
-        assert_eq!(align_up(33, 32), 64);
+        assert_eq!(align_up(0, 32), Some(0));
+        assert_eq!(align_up(1, 32), Some(32));
+        assert_eq!(align_up(32, 32), Some(32));
+        assert_eq!(align_up(33, 32), Some(64));
+        assert_eq!(align_up(u64::MAX, 32), None);
+    }
+
+    #[test]
+    fn rejects_implausible_counts_and_tiny_files() {
+        let mut huge_tensors = Vec::new();
+        header(&mut huge_tensors, 1 << 20, 0);
+        assert_eq!(
+            Gguf::open(huge_tensors.as_slice()).err(),
+            Some(GgufError::TooManyTensors(1 << 20))
+        );
+        let mut huge_metadata = Vec::new();
+        header(&mut huge_metadata, 0, 1 << 16);
+        assert_eq!(
+            Gguf::open(huge_metadata.as_slice()).err(),
+            Some(GgufError::TooManyMetadata(1 << 16))
+        );
+        let mut tiny = Vec::new();
+        header(&mut tiny, 1, 0);
+        assert_eq!(
+            Gguf::open(tiny.as_slice()).err(),
+            Some(GgufError::Truncated)
+        );
     }
 }

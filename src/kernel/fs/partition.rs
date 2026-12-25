@@ -145,7 +145,13 @@ pub fn scan_partitions(drive: &dyn BlockDevice) -> Vec<PartitionInfo> {
         ]);
         if kind == MBR_PARTITION_TYPE_GPT {
             gpt_protective = true;
-        } else if kind != 0 && lba != 0 && sectors != 0 {
+        } else if kind != 0
+            && lba != 0
+            && sectors != 0
+            && lba
+                .checked_add(sectors)
+                .is_some_and(|end| end <= drive.sectors())
+        {
             let part_kind = match kind {
                 0x01 | 0x04 | 0x06 | 0x0B | 0x0C | 0x0E | 0xEF => PartitionKind::Fat,
                 0x07 => PartitionKind::BasicData,
@@ -210,7 +216,12 @@ pub(crate) fn gpt_entries(drive: &dyn BlockDevice) -> Result<Vec<GptEntry>, FsEr
         }
         let first = le_u64(&entry[32..40]);
         let last = le_u64(&entry[40..48]);
-        if first == 0 || last < first || last > u32::MAX as u64 || last - first >= u32::MAX as u64 {
+        if first == 0
+            || last < first
+            || last >= drive.sectors() as u64
+            || last > u32::MAX as u64
+            || last - first >= u32::MAX as u64
+        {
             return;
         }
         let (priority, kind) = if *type_guid == ESP_TYPE_GUID {
@@ -292,6 +303,16 @@ where
         ));
         return Err(FsError::NotFat);
     }
+    let array_bytes = count
+        .checked_mul(entry_size)
+        .ok_or(FsError::Corrupt)?;
+    let array_sectors = array_bytes.div_ceil(512) as u32;
+    if array_lba
+        .checked_add(array_sectors)
+        .map_or(true, |end| end > drive.sectors())
+    {
+        return Err(FsError::NotFat);
+    }
 
     let mut sector_buf = [0u8; 512];
     let mut sector_cache: u32 = u32::MAX;
@@ -301,7 +322,9 @@ where
         if within + entry_size > 512 {
             continue;
         }
-        let sector = array_lba + (byte_offset / 512) as u32;
+        let sector = array_lba
+            .checked_add((byte_offset / 512) as u32)
+            .ok_or(FsError::Corrupt)?;
         if sector != sector_cache {
             if let Err(err) = drive.read_sector(sector, &mut sector_buf) {
                 bootlog::log(&format!(

@@ -11,6 +11,7 @@ const READAHEAD_BYTES: usize = 128 * 512;
 
 pub struct NtfsReader {
     part_start: u32,
+    part_total: u32,
     cluster_size: u32,
     runs: Vec<Run>,
     resident: Option<Vec<u8>>,
@@ -25,14 +26,16 @@ impl NtfsReader {
     pub fn open(
         record: &FileRecord,
         part_start: u32,
+        part_total: u32,
         boot: &Boot,
     ) -> Result<Self, FsError> {
         let Some(data) = attr::data(record) else {
-            return Ok(Self::empty(part_start, boot));
+            return Ok(Self::empty(part_start, part_total, boot));
         };
         if let Some(value) = &data.resident {
             return Ok(Self {
                 part_start,
+                part_total,
                 cluster_size: boot.cluster_size,
                 runs: Vec::new(),
                 data_size: value.len() as u64,
@@ -48,6 +51,7 @@ impl NtfsReader {
         };
         Ok(Self {
             part_start,
+            part_total,
             cluster_size: boot.cluster_size,
             runs: non_resident.runs.clone(),
             resident: None,
@@ -59,9 +63,10 @@ impl NtfsReader {
         })
     }
 
-    fn empty(part_start: u32, boot: &Boot) -> Self {
+    fn empty(part_start: u32, part_total: u32, boot: &Boot) -> Self {
         Self {
             part_start,
+            part_total,
             cluster_size: boot.cluster_size,
             runs: Vec::new(),
             resident: Some(Vec::new()),
@@ -84,6 +89,7 @@ impl NtfsReader {
         let got = runlist::read_at(
             drive,
             self.part_start,
+            self.part_total,
             self.cluster_size,
             &self.runs,
             self.position,

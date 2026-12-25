@@ -11,6 +11,7 @@ use super::fault::{self, Fault};
 use super::file::{self, FileTable};
 use super::image;
 use super::loader;
+use super::pager;
 use super::process::{Event, Process};
 use super::space;
 use super::syscall;
@@ -73,6 +74,7 @@ pub fn start(selectors: gdt::Selectors, bytes: &[u8]) -> Result<(), loader::Load
     }
     EXECUTED.store(false, Ordering::Release);
     OUTPUT.lock().clear();
+    pager::clear();
     syscall::reset();
     console::reset();
     input::reset();
@@ -87,6 +89,7 @@ pub fn stop() {
     ACTIVE.store(false, Ordering::Release);
     let _ = TABLE.lock().take();
     edit::clear();
+    pager::clear();
     OUTPUT.lock().clear();
 }
 
@@ -232,6 +235,18 @@ fn run() -> bool {
                 Ok(job) => {
                     edit::queue(job);
                     put(pid, process, files, Next::Editing, generation);
+                }
+                Err(code) => {
+                    put(pid, process, files, Next::Ready(Some(errno(code))), generation)
+                }
+            }
+        }
+        Event::Pager(path) => {
+            let context = process.fs().clone();
+            match pager::prepare(vfs, pid, generation, &context, path) {
+                Ok(job) => {
+                    pager::queue(job);
+                    put(pid, process, files, Next::Paging, generation);
                 }
                 Err(code) => {
                     put(pid, process, files, Next::Ready(Some(errno(code))), generation)
@@ -411,7 +426,7 @@ fn claim(allow_root: bool) -> Option<Claim> {
 fn put(pid: u32, process: Process, files: FileTable, next: Next, generation: u64) {
     let ready = match &next {
         Next::Ready(_) => true,
-        Next::Waiting(_) | Next::Editing => false,
+        Next::Waiting(_) | Next::Editing | Next::Paging => false,
     };
     if let Some(table) = TABLE.lock().as_mut() {
         table.put(pid, process, files, next, generation);
@@ -430,6 +445,20 @@ pub fn wake_edit(pid: u32, code: u64, generation: u64) {
         .lock()
         .as_mut()
         .is_some_and(|table| table.wake_edit(pid, code, generation));
+    if woken {
+        notify();
+    }
+}
+
+pub fn take_pager_job() -> Option<pager::Job> {
+    pager::take()
+}
+
+pub fn wake_pager(pid: u32, code: u64, generation: u64) {
+    let woken = TABLE
+        .lock()
+        .as_mut()
+        .is_some_and(|table| table.wake_pager(pid, code, generation));
     if woken {
         notify();
     }
@@ -464,6 +493,7 @@ fn image_errno(error: image::ImageError) -> u64 {
 fn load_errno(error: loader::LoadError) -> u64 {
     errno(match error {
         loader::LoadError::OutOfMemory | loader::LoadError::MapFailed => ENOMEM,
+        loader::LoadError::TooManyPages => EFBIG,
         _ => EINVAL,
     })
 }

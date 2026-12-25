@@ -1,7 +1,12 @@
+use alloc::vec;
 use alloc::vec::Vec;
 use crate::kernel::drivers::block::BlockDevice;
-use crate::kernel::fs::fat::{FatFile, FatFs, ATTR_DIRECTORY, ATTR_LFN, DIR_DELETED_MARK};
+use crate::kernel::fs::fat::{
+    FatFile, FatFs, ATTR_DIRECTORY, ATTR_LFN, DIR_DELETED_MARK, MAX_CHAIN_CLUSTERS,
+};
 use crate::kernel::fs::{name_matches, FsError};
+
+const MAX_DIR_SECTORS: usize = 65_536;
 
 fn split_path(path: &str) -> Option<(&str, &str)> {
     let trimmed = path.trim_matches(|c| c == '\\' || c == '/');
@@ -15,39 +20,41 @@ fn split_path(path: &str) -> Option<(&str, &str)> {
 }
 
 impl FatFs {
-    pub fn read_file(
+    fn read_entry_limited(
         &self,
         drive: &dyn BlockDevice,
-        cluster: u32,
-        name: &str,
+        file: &FatFile,
+        limit: u64,
     ) -> Result<Vec<u8>, FsError> {
-        let entry = self
-            .locate_file(drive, cluster, name)?
-            .ok_or(FsError::NotFound)?;
-        self.read_entry(drive, &entry.file)
-    }
-
-    pub fn read_entry(&self, drive: &dyn BlockDevice, file: &FatFile) -> Result<Vec<u8>, FsError> {
         if file.is_dir || file.size == 0 {
             return Ok(Vec::new());
         }
+        if file.size as u64 > limit {
+            return Err(FsError::BufferTooSmall);
+        }
+        if !self.valid_cluster(file.first_cluster) {
+            return Err(FsError::Corrupt);
+        }
         let cluster_bytes = self.sectors_per_cluster as usize * 512;
+        if cluster_bytes == 0 {
+            return Err(FsError::Corrupt);
+        }
         let needed = (file.size as usize).div_ceil(cluster_bytes);
+        if needed > MAX_CHAIN_CLUSTERS {
+            return Err(FsError::BufferTooSmall);
+        }
         let chain = self.cluster_chain(drive, file.first_cluster, needed)?;
         if chain.len() < needed {
             return Err(FsError::ReadError);
         }
-        let mut out = Vec::with_capacity(file.size as usize);
+        let mut out = Vec::new();
+        out.try_reserve_exact(file.size as usize)
+            .map_err(|_| FsError::NoSpace)?;
         let mut remaining = file.size as usize;
-        let mut buf = Vec::new();
+        let mut buf = vec![0u8; cluster_bytes];
         for &file_cluster in chain.iter() {
-            buf.clear();
-            buf.resize(cluster_bytes, 0);
-            drive.read_sectors(
-                self.cluster_to_lba(file_cluster),
-                self.sectors_per_cluster,
-                &mut buf,
-            )?;
+            let lba = self.cluster_to_lba(file_cluster)?;
+            drive.read_sectors(lba, self.sectors_per_cluster, &mut buf)?;
             let take = remaining.min(cluster_bytes);
             out.extend_from_slice(&buf[..take]);
             remaining -= take;
@@ -88,8 +95,10 @@ impl FatFs {
         };
         let new_cluster = chain[0];
         let zero = [0u8; 512];
+        let base = self.cluster_to_lba(new_cluster)?;
         for sector in 0..self.sectors_per_cluster {
-            drive.write_sector(self.cluster_to_lba(new_cluster) + sector, &zero)?;
+            let lba = base.checked_add(sector).ok_or(FsError::Corrupt)?;
+            drive.write_sector(lba, &zero)?;
         }
         let parent = if cluster != 0 {
             cluster
@@ -128,14 +137,18 @@ impl FatFs {
         self.write_file(drive, cluster, name, data)
     }
 
-    pub fn read_file_path(
+    pub fn read_file_path_limited(
         &self,
         drive: &dyn BlockDevice,
         path: &str,
+        limit: u64,
     ) -> Result<Vec<u8>, FsError> {
         let (dir, name) = split_path(path).ok_or(FsError::NotFound)?;
         let cluster = self.resolve_dir_path(drive, dir)?;
-        self.read_file(drive, cluster, name)
+        let entry = self
+            .locate_file(drive, cluster, name)?
+            .ok_or(FsError::NotFound)?;
+        self.read_entry_limited(drive, &entry.file, limit)
     }
 
     pub fn delete_file_path(&self, drive: &dyn BlockDevice, path: &str) -> Result<(), FsError> {
@@ -254,7 +267,14 @@ impl FatFs {
         if !self.is_fat32 && cluster == 0 {
             let count = (self.root_entries * 32 + 511) / 512;
             for sector in 0..count {
-                sectors.push(self.root_dir_lba + sector);
+                let lba = self
+                    .root_dir_lba
+                    .checked_add(sector)
+                    .ok_or(FsError::Corrupt)?;
+                if sectors.len() >= MAX_DIR_SECTORS {
+                    return Err(FsError::BufferTooSmall);
+                }
+                sectors.push(lba);
             }
             return Ok(sectors);
         }
@@ -263,17 +283,39 @@ impl FatFs {
         } else {
             cluster
         };
-        for _ in 0..self.cluster_count {
-            if current < 2 {
-                break;
+        if !self.valid_cluster(current) {
+            return Err(FsError::Corrupt);
+        }
+        let mut power = 1u32;
+        let mut lam = 0u32;
+        let mut tortoise = current;
+        loop {
+            if !self.valid_cluster(current) {
+                return Err(FsError::Corrupt);
             }
-            let base = self.cluster_to_lba(current);
+            let base = self.cluster_to_lba(current)?;
             for sector in 0..self.sectors_per_cluster {
-                sectors.push(base + sector);
+                if sectors.len() >= MAX_DIR_SECTORS {
+                    return Err(FsError::BufferTooSmall);
+                }
+                let lba = base.checked_add(sector).ok_or(FsError::Corrupt)?;
+                sectors.push(lba);
             }
-            match self.next_cluster(drive, current)? {
-                Some(next) => current = next,
-                None => break,
+            let Some(next) = self.next_cluster(drive, current)? else {
+                break;
+            };
+            if !self.valid_cluster(next) {
+                return Err(FsError::Corrupt);
+            }
+            current = next;
+            lam += 1;
+            if current == tortoise {
+                return Err(FsError::Corrupt);
+            }
+            if lam == power {
+                tortoise = current;
+                power = power.saturating_mul(2);
+                lam = 0;
             }
         }
         Ok(sectors)

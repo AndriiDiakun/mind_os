@@ -208,6 +208,9 @@ impl BlockDevice for UsbDrive {
         if buf.len() < SECTOR_SIZE {
             return Err(FsError::BufferTooSmall);
         }
+        if lba >= self.storage.sectors {
+            return Err(FsError::ReadError);
+        }
         let mut hosts = super::HOSTS.lock();
         let host = hosts
             .get_mut(self.storage.host)
@@ -221,6 +224,9 @@ impl BlockDevice for UsbDrive {
     fn write_sector(&self, lba: u32, buf: &[u8]) -> Result<(), FsError> {
         if buf.len() < SECTOR_SIZE {
             return Err(FsError::BufferTooSmall);
+        }
+        if lba >= self.storage.sectors {
+            return Err(FsError::WriteError);
         }
         let mut hosts = super::HOSTS.lock();
         let host = hosts
@@ -236,8 +242,21 @@ impl BlockDevice for UsbDrive {
         if count == 0 {
             return Ok(());
         }
-        if buf.len() < count as usize * SECTOR_SIZE {
+        let Some(bytes) = crate::kernel::drivers::block_range::sector_buffer_bytes(
+            count,
+            SECTOR_SIZE,
+        ) else {
             return Err(FsError::BufferTooSmall);
+        };
+        if buf.len() < bytes {
+            return Err(FsError::BufferTooSmall);
+        }
+        if !crate::kernel::drivers::block_range::valid_lba_range(
+            lba,
+            count,
+            self.storage.sectors,
+        ) {
+            return Err(FsError::WriteError);
         }
         let mut hosts = super::HOSTS.lock();
         let host = hosts
@@ -259,8 +278,21 @@ impl BlockDevice for UsbDrive {
         if count == 0 {
             return Ok(());
         }
-        if buf.len() < count as usize * SECTOR_SIZE {
+        let Some(bytes) = crate::kernel::drivers::block_range::sector_buffer_bytes(
+            count,
+            SECTOR_SIZE,
+        ) else {
             return Err(FsError::BufferTooSmall);
+        };
+        if buf.len() < bytes {
+            return Err(FsError::BufferTooSmall);
+        }
+        if !crate::kernel::drivers::block_range::valid_lba_range(
+            lba,
+            count,
+            self.storage.sectors,
+        ) {
+            return Err(FsError::ReadError);
         }
         let mut hosts = super::HOSTS.lock();
         let host = hosts
@@ -336,7 +368,8 @@ fn transfer_sectors(
         let run = (count - done).min(chunk);
         let start = done as usize * SECTOR_SIZE;
         let end = start + run as usize * SECTOR_SIZE;
-        let mut cdb = block_cdb(opcode, lba + done, run as u16);
+        let current_lba = lba.checked_add(done).ok_or(UsbError::Unsupported)?;
+        let mut cdb = block_cdb(opcode, current_lba, run as u16);
         let mut phase = match buffer {
             Buffer::In(data) => Phase::In(&mut data[start..end]),
             Buffer::Out(data) => Phase::Out(&data[start..end]),

@@ -236,6 +236,21 @@ mod tests {
     }
 
     #[test]
+    fn rejects_images_over_the_page_budget() {
+        let base = layout::IMAGE_BASE;
+        let huge = segment(
+            elf::PT_LOAD,
+            PF_R | elf::PF_X,
+            0x1000,
+            base,
+            0x1000,
+            0x1000_0000,
+        );
+        let image = build(base, &[huge]);
+        assert!(prepare_error(&image) == LoadError::TooManyPages);
+    }
+
+    #[test]
     fn zero_length_segments_are_skipped() {
         let base = layout::IMAGE_BASE;
         let empty = Segment {

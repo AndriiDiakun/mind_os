@@ -546,23 +546,6 @@ impl VfsManager {
         handle.reader.read_at(handle.drive.as_ref(), offset, buf)
     }
 
-    pub fn read_file(&self, target: &str, limit: u64) -> Result<Vec<u8>, FsError> {
-        let mut handle = self.open_handle(target)?;
-        let mut data = Vec::new();
-        let mut chunk = [0u8; 4096];
-        loop {
-            let count = self.read_handle(&mut handle, &mut chunk)?;
-            if count == 0 {
-                break;
-            }
-            if data.len() as u64 + count as u64 > limit {
-                return Err(FsError::BufferTooSmall);
-            }
-            data.extend_from_slice(&chunk[..count]);
-        }
-        Ok(data)
-    }
-
     pub fn read_file_in(
         &self,
         context: &FsContext,
@@ -580,6 +563,7 @@ impl VfsManager {
             if data.len() as u64 + count as u64 > limit {
                 return Err(FsError::BufferTooSmall);
             }
+            data.try_reserve(count).map_err(|_| FsError::NoSpace)?;
             data.extend_from_slice(&chunk[..count]);
         }
         Ok((target, data))

@@ -44,7 +44,7 @@ pub fn partition_label(drive: &dyn BlockDevice, part: &PartitionInfo) -> Option<
     match part.fs {
         FsKind::Fat => fat::volume_label_at(drive, part.start_lba),
         FsKind::ExFat => exfat::volume_label_at(drive, part.start_lba),
-        FsKind::Ntfs => ntfs::volume_label_at(drive, part.start_lba),
+        FsKind::Ntfs => ntfs::volume_label_at(drive, part.start_lba, part.sectors),
         FsKind::BitLocker | FsKind::Unknown => None,
     }
 }

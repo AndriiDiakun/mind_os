@@ -56,12 +56,30 @@ pub fn collect_chain(
     first: u32,
     limit: u64,
 ) -> Result<Vec<u32>, FsError> {
+    if limit == 0 || !layout.valid_cluster(first) {
+        return Ok(Vec::new());
+    }
+    let bound = limit.min(layout.cluster_count as u64);
     let mut chain = Vec::new();
     let mut current = first;
-    while chain.len() as u64 <= limit && layout.valid_cluster(current) {
+    let mut power = 1u64;
+    let mut lam = 0u64;
+    let mut tortoise = first;
+    while (chain.len() as u64) < bound {
         chain.push(current);
         match next(drive, layout, current)? {
-            Some(value) => current = value,
+            Some(value) => {
+                current = value;
+                lam += 1;
+                if current == tortoise {
+                    return Err(FsError::Corrupt);
+                }
+                if lam == power {
+                    tortoise = current;
+                    power = power.saturating_mul(2);
+                    lam = 0;
+                }
+            }
             None => break,
         }
     }

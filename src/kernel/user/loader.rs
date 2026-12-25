@@ -1,6 +1,7 @@
 #[cfg(not(test))]
 use alloc::vec::Vec;
 
+use super::config;
 use super::elf::{self, ElfImage, ProgramHeader};
 use super::layout;
 use crate::kernel::memory::paging;
@@ -26,6 +27,7 @@ pub enum LoadError {
     TooManyRelocations,
     RelocationOutOfRange,
     UnsupportedRelocation,
+    TooManyPages,
 }
 
 impl LoadError {
@@ -42,6 +44,7 @@ impl LoadError {
             Self::TooManyRelocations => "too many relocations",
             Self::RelocationOutOfRange => "relocation target is outside the image",
             Self::UnsupportedRelocation => "unsupported relocation type",
+            Self::TooManyPages => "program image uses too many pages",
         }
     }
 }
@@ -154,7 +157,7 @@ pub fn prepare(bytes: &[u8]) -> Result<PreparedImage, LoadError> {
         })
         .collect();
 
-    let mut pages = build_pages(&ranges);
+    let mut pages = build_pages(&ranges)?;
     merge_permissions(&mut pages, &ranges)?;
     allocate_frames(&mut pages)?;
 
@@ -234,8 +237,22 @@ fn pick_base(span: u64) -> Result<u64, LoadError> {
     Ok(layout::IMAGE_BASE + slot * layout::ASLR_ALIGN)
 }
 
-fn build_pages(ranges: &[(u64, u64, u32)]) -> Vec<Page> {
+fn build_pages(ranges: &[(u64, u64, u32)]) -> Result<Vec<Page>, LoadError> {
+    let mut total = 0u64;
+    for (start, end, _) in ranges {
+        if end < start {
+            return Err(LoadError::OutsideWindow);
+        }
+        let count = (end - start).div_ceil(PAGE_SIZE);
+        total = total.checked_add(count).ok_or(LoadError::TooManyPages)?;
+        if total > config::PROGRAM_PAGE_LIMIT as u64 {
+            return Err(LoadError::TooManyPages);
+        }
+    }
     let mut pages: Vec<Page> = Vec::new();
+    pages
+        .try_reserve_exact(total as usize)
+        .map_err(|_| LoadError::OutOfMemory)?;
     for (start, end, _) in ranges {
         let mut va = *start;
         while va < *end {
@@ -253,7 +270,7 @@ fn build_pages(ranges: &[(u64, u64, u32)]) -> Vec<Page> {
     }
     pages.sort_unstable_by_key(|page| page.va);
     pages.dedup_by_key(|page| page.va);
-    pages
+    Ok(pages)
 }
 
 fn merge_permissions(pages: &mut [Page], ranges: &[(u64, u64, u32)]) -> Result<(), LoadError> {

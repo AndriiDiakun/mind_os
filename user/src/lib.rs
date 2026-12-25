@@ -54,6 +54,7 @@ pub const SYS_SAVELOG: u64 = 41;
 pub const SYS_RESERVE: u64 = 42;
 pub const SYS_AVAIL: u64 = 43;
 pub const SYS_THEME: u64 = 44;
+pub const SYS_PAGER: u64 = 45;
 
 pub const CAP_SYS_BOOT: u64 = 1;
 pub const CAP_SYS_RAWIO: u64 = 2;
@@ -329,6 +330,10 @@ pub fn wait(pid: u64) -> i64 {
 
 pub fn edit(path: &str) -> i64 {
     unsafe { syscall3(SYS_EDIT, path.as_ptr() as u64, path.len() as u64, 0) as i64 }
+}
+
+pub fn pager(path: &str) -> i64 {
+    unsafe { syscall3(SYS_PAGER, path.as_ptr() as u64, path.len() as u64, 0) as i64 }
 }
 
 pub fn getpid() -> u64 {

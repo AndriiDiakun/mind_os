@@ -5,10 +5,20 @@ works faster and more reliably than before. Related work is grouped in one order
 devices and USB first, then disks and file systems, local AI, the terminal, and
 the system core.
 
+## 1.0.1
+
+- More USB mice work with the wheel, and the mouse wheel scrolls pages in `read` and `cat`.
+- Corrupted or maliciously crafted disks, model files and programs are rejected safely, so the system stays responsive instead of hanging or crashing.
+- `chat --log <file>` saves each answer's text, speed, context and token ids to a file on the boot drive, so local model runs can be kept and compared later.
+- The chat message prompt appears as soon as an answer ends, ready for the next question.
+- `read` and `cat` show long files page by page, so the beginning stays visible and the file opens without loading it all into memory.
+- Command history stores each unique command once, keeping earlier commands reachable after repeated runs.
+- System programs now live in the `APPS` folder as `.mxe` files and are found first by name from any folder, before local files and the boot root.
+
 ## 1.0.0 — First DOI release
 
 - Mind OS becomes a citable release: one UEFI file on a FAT32 stick boots a
-  complete 64-bit system — boot, memory, interrupts and a recovery console — with
+  self-contained 64-bit system — boot, memory, interrupts and a recovery console — with
   no Linux or Windows underneath.
 - All processor cores run isolated Ring 3 programs with their own memory, files and
   rights; the scheduler shares the time, and a failing program is stopped while the
@@ -16,11 +26,11 @@ the system core.
 - FAT16/32 and exFAT with write support, read-only NTFS, MBR and GPT, copies with
   progress and clean cancellation, and installation to an internal disk.
 - ATA/AHCI/NVMe and a full USB stack — UHCI, OHCI, EHCI, xHCI, hubs, keyboards,
-  mice, drives and hot-plug — with reads up to 789 MiB/s on a real NVMe.
+  mice, drives and hot-plug — with measured single-run reads up to 789 MiB/s on a real NVMe.
 - A text shell and editor, English and Ukrainian, `reboot` and `shutdown`, and MindLM, the author's own
   inference engine: GGUF, quantization, AVX2 and 8-bit integer kernels, grouped-KV attention with
-  a compact 16-bit cache and vectorized softmax, a faster 5-bit kernel for the 0.5B model, zero-copy weights, about 30 tokens per second
-  on one desktop core for a 0.5B model and 3.4–3.9 for a 7B model, without a
+  a compact 16-bit cache and vectorized softmax, a faster 5-bit kernel for the 0.5B model, zero-copy weights, about 31 tokens per second
+  on one core of the tested desktop CPUs for a 0.5B model and about 3.4–3.9 for a 7B model, without a
   video card; incompatible models are rejected before their weights are loaded.
   The terminal uses the official dark cyan HUD background and header frame from `docs/DESIGN.md`,
   with `theme classic` switching back to the flat original palette for the current session, and

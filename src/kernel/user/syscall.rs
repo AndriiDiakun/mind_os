@@ -19,7 +19,7 @@ pub use super::abi::{
     SYS_MMAP, SYS_MUNMAP, SYS_OPEN, SYS_READ, SYS_READDIR, SYS_REBOOT, SYS_RMDIR, SYS_SET_LANG,
     SYS_SPAWN, SYS_STYLE, SYS_TERM, SYS_UNLINK, SYS_UPTIME, SYS_WAIT, SYS_WRITE, SYS_YIELD,
     SYS_EDIT, SYS_LSEEK, SYS_PROGRESS, SYS_MMAP_FILE, SYS_MAP_FILL, SYS_ARGS, SYS_PROMPT,
-    SYS_BUSY, SYS_CANCEL, SYS_SAVELOG, SYS_RESERVE, SYS_AVAIL, SYS_THEME,
+    SYS_BUSY, SYS_CANCEL, SYS_SAVELOG, SYS_RESERVE, SYS_AVAIL, SYS_THEME, SYS_PAGER,
 };
 use super::cap::{CapSet, CAP_SYS_BOOT, CAP_SYS_MOUNT, CAP_SYS_TTY_CONFIG};
 use super::config;
@@ -67,6 +67,8 @@ static SPAWN_REQUEST: [SpinMutex<Option<(UserContext, String, String)>>; MAX_CPU
 static WAIT_REQUEST: [SpinMutex<Option<(UserContext, Option<u32>)>>; MAX_CPUS] =
     [const { SpinMutex::new(None) }; MAX_CPUS];
 static EDIT_REQUEST: [SpinMutex<Option<(UserContext, String)>>; MAX_CPUS] =
+    [const { SpinMutex::new(None) }; MAX_CPUS];
+static PAGER_REQUEST: [SpinMutex<Option<(UserContext, String)>>; MAX_CPUS] =
     [const { SpinMutex::new(None) }; MAX_CPUS];
 static CURRENT_PID: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 static CAPS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
@@ -685,6 +687,17 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut UserContext) -> u64 {
                 ACTION_RESUME
             }
         },
+        SYS_PAGER => match read_path(frame.rdi, frame.rsi) {
+            Ok(path) => {
+                save_user_frame(frame);
+                *PAGER_REQUEST[cpu::current()].lock() = Some((*frame, path));
+                ACTION_YIELD
+            }
+            Err(code) => {
+                frame.rax = code;
+                ACTION_RESUME
+            }
+        },
         SYS_GETPID => {
             frame.rax = current_pid();
             ACTION_RESUME
@@ -1260,6 +1273,10 @@ pub fn take_edit() -> Option<(UserContext, String)> {
     EDIT_REQUEST[cpu::current()].lock().take()
 }
 
+pub fn take_pager() -> Option<(UserContext, String)> {
+    PAGER_REQUEST[cpu::current()].lock().take()
+}
+
 pub fn set_current_pid(pid: u32) {
     CURRENT_PID[cpu::current()].store(pid as u64, Ordering::Release);
 }
@@ -1360,4 +1377,5 @@ pub fn reset() {
     *SPAWN_REQUEST[index].lock() = None;
     *WAIT_REQUEST[index].lock() = None;
     *EDIT_REQUEST[index].lock() = None;
+    *PAGER_REQUEST[index].lock() = None;
 }

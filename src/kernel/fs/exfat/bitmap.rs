@@ -1,5 +1,6 @@
 use alloc::vec;
 use alloc::vec::Vec;
+
 use crate::kernel::drivers::block::BlockDevice;
 use crate::kernel::fs::FsError;
 use super::stream;
@@ -32,7 +33,10 @@ impl Bitmap {
         offset: u64,
         buf: &mut [u8],
     ) -> Result<(), FsError> {
-        if offset + buf.len() as u64 > self.data_len {
+        if offset
+            .checked_add(buf.len() as u64)
+            .map_or(true, |end| end > self.data_len)
+        {
             return Err(FsError::Corrupt);
         }
         stream::read_contiguous(drive, layout, self.first_cluster, offset, buf)
@@ -45,7 +49,10 @@ impl Bitmap {
         offset: u64,
         buf: &[u8],
     ) -> Result<(), FsError> {
-        if offset + buf.len() as u64 > self.data_len {
+        if offset
+            .checked_add(buf.len() as u64)
+            .map_or(true, |end| end > self.data_len)
+        {
             return Err(FsError::Corrupt);
         }
         stream::write_contiguous(drive, layout, self.first_cluster, offset, buf)
@@ -122,21 +129,30 @@ impl Bitmap {
         clusters: &[u32],
         allocated: bool,
     ) -> Result<(), FsError> {
+        let mut sorted = clusters.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        if sorted.iter().any(|cluster| !layout.valid_cluster(*cluster)) {
+            return Err(FsError::Corrupt);
+        }
         let mut index = 0usize;
-        while index < clusters.len() {
-            let first_byte = (clusters[index] - 2) as u64 / 8;
+        while index < sorted.len() {
+            let first_byte = (sorted[index] - 2) as u64 / 8;
             let mut end = index + 1;
-            while end < clusters.len() {
-                let byte = (clusters[end] - 2) as u64 / 8;
+            while end < sorted.len() {
+                let byte = (sorted[end] - 2) as u64 / 8;
                 if byte >= first_byte + SPAN_BYTES {
                     break;
                 }
                 end += 1;
             }
-            let last_byte = (clusters[end - 1] - 2) as u64 / 8;
-            let mut buf = vec![0u8; (last_byte - first_byte + 1) as usize];
+            let last_byte = (sorted[end - 1] - 2) as u64 / 8;
+            let size = (last_byte - first_byte + 1) as usize;
+            let mut buf = Vec::new();
+            buf.try_reserve_exact(size).map_err(|_| FsError::NoSpace)?;
+            buf.resize(size, 0);
             self.read(drive, layout, first_byte, &mut buf)?;
-            for &cluster in &clusters[index..end] {
+            for &cluster in &sorted[index..end] {
                 let bit = (cluster - 2) as u64;
                 let byte = (bit / 8 - first_byte) as usize;
                 let mask = 1u8 << (bit % 8);

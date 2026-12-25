@@ -3,6 +3,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use crate::kernel::drivers::ata_identify;
 use crate::kernel::drivers::block::{BlockDevice, SECTOR_SIZE};
+use crate::kernel::drivers::block_range::{sector_buffer_bytes, valid_lba_range};
 use crate::kernel::fs::FsError;
 use crate::kernel::utils::port::{inb, inw, outb, outw};
 use crate::kernel::utils::timer;
@@ -56,8 +57,14 @@ impl BlockDevice for AtaDrive {
         if count == 0 {
             return Ok(());
         }
-        if buf.len() < count as usize * SECTOR_SIZE {
+        let Some(bytes) = sector_buffer_bytes(count, SECTOR_SIZE) else {
             return Err(FsError::BufferTooSmall);
+        };
+        if buf.len() < bytes {
+            return Err(FsError::BufferTooSmall);
+        }
+        if !valid_lba_range(start_lba, count, self.sectors_total) {
+            return Err(FsError::ReadError);
         }
         let mut done = 0u32;
         while done < count {
@@ -83,8 +90,14 @@ impl BlockDevice for AtaDrive {
         if count == 0 {
             return Ok(());
         }
-        if buf.len() < count as usize * SECTOR_SIZE {
+        let Some(bytes) = sector_buffer_bytes(count, SECTOR_SIZE) else {
             return Err(FsError::BufferTooSmall);
+        };
+        if buf.len() < bytes {
+            return Err(FsError::BufferTooSmall);
+        }
+        if !valid_lba_range(start_lba, count, self.sectors_total) {
+            return Err(FsError::WriteError);
         }
         let mut done = 0u32;
         while done < count {

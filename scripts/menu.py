@@ -37,7 +37,7 @@ def print_menu() -> None:
         ("6", "🧹 Clean build directory (cargo clean)"),
         ("7", "📊 Show system status and diagnostics"),
         ("8", "📦 Create USB distribution (folder + Rufus/Etcher image)"),
-        ("9", "💾 Build and copy EFI to a USB stick (BOOTX64.EFI)"),
+        ("9", "💾 Build and write BOOTX64.EFI + APPS programs to a USB stick"),
         ("0", "🚪 Exit"),
     ]
     console.print("\n[bold cyan]─── Mind OS Control Menu ───[/bold cyan]")

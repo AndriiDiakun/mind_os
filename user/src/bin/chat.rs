@@ -14,6 +14,7 @@ use mindlm_core::model::{Config, Model, ModelError};
 use mindlm_core::quant::{set_int8_kinds, set_level, Level};
 use mindlm_core::sampler::Sampler;
 use mindlm_core::tokenizer::Tokenizer;
+use mindos_common::chat_log::{extract_log_option, format_turn, TurnLog};
 use mindos_common::errno::{text_for, ENOENT};
 use mindos_common::format::format_size_into;
 use mindos_common::i18n::{text, Lang, Msg};
@@ -22,9 +23,9 @@ use mindos_common::style::Style;
 use mindos_user::mapping::{MappedFile, CANCELLED};
 use mindos_user::model_meta::{check_model, MetadataError};
 use mindos_user::{
-    args, available_bytes, cancel, clear_screen, exit, lang as kernel_lang, print, println, progress,
-    progress_wait, read, set_busy, set_prompt, set_style, term_columns, uptime_ms, write, yield_now,
-    Busy, LANG_UK,
+    args, available_bytes, cancel, clear_screen, close, exit, lang as kernel_lang, open, print,
+    println, progress, progress_wait, read, set_busy, set_prompt, set_style, term_columns, uptime_ms,
+    write, yield_now, Busy, LANG_UK, O_CREAT, O_TRUNC, O_WRONLY,
 };
 
 const CAPACITY_LIMIT: usize = 2048;
@@ -97,10 +98,12 @@ struct ChatArgs {
     verbose: bool,
     max_tokens: Option<usize>,
     ids: bool,
+    log: Option<String>,
 }
 
 fn parse_args(raw: &str) -> ChatArgs {
-    let mut rest = raw.trim();
+    let (without_log, log) = extract_log_option(raw);
+    let mut rest = without_log.trim();
     let mut verbose = false;
     let mut max_tokens = None;
     let mut ids = false;
@@ -157,6 +160,7 @@ fn parse_args(raw: &str) -> ChatArgs {
         verbose,
         max_tokens,
         ids,
+        log,
     }
 }
 
@@ -181,6 +185,25 @@ fn fail(lang: Lang, message: &str) -> ! {
     let _ = set_prompt("", "");
     set_style(Style::Error as u8);
     println!("{}: {}", text(Msg::ChatLoadFailed, lang), message);
+    exit(1)
+}
+
+fn write_all(fd: u64, mut bytes: &[u8]) -> bool {
+    while !bytes.is_empty() {
+        let written = write(fd, bytes);
+        if written <= 0 {
+            return false;
+        }
+        bytes = &bytes[written as usize..];
+    }
+    true
+}
+
+fn fail_log(lang: Lang, path: &str, code: i64) -> ! {
+    let _ = set_busy(false);
+    let _ = set_prompt("", "");
+    set_style(Style::Error as u8);
+    println!("{}: {} ({})", text(Msg::ChatLogFailed, lang), path, code);
     exit(1)
 }
 
@@ -409,11 +432,14 @@ pub extern "C" fn _start() -> ! {
     let lang = current_lang();
     let _ = set_prompt(text(Msg::ChatEnter, lang), text(Msg::ChatExit, lang));
     let raw = model_path(lang);
-    let options = parse_args(&raw);
-    let requested = options.model.as_str();
-    let verbose = options.verbose;
-    let max_tokens = options.max_tokens;
-    let show_ids = options.ids;
+    let ChatArgs {
+        model,
+        verbose,
+        max_tokens,
+        ids: show_ids,
+        log: log_path,
+    } = parse_args(&raw);
+    let requested = model.as_str();
     if requested.is_empty() {
         set_style(Style::Error as u8);
         println!("{}", text(Msg::ChatNoModel, lang));
@@ -425,6 +451,28 @@ pub extern "C" fn _start() -> ! {
             lang,
             &format!("{}: {} ({})", requested, text_for(code, lang), code),
         ),
+    };
+    let log_fd = match log_path.as_deref() {
+        Some(log_path) => {
+            let fd = open(log_path, O_WRONLY | O_CREAT | O_TRUNC);
+            if fd < 0 {
+                fail_log(lang, log_path, fd);
+            }
+            let limit = match max_tokens {
+                Some(limit) => format!("{limit}"),
+                None => String::from("unlimited"),
+            };
+            let header = format!(
+                "MINDOS CHAT LOG\nmodel: {path}\nmax_tokens: {limit}\nids: {}\n",
+                if show_ids { "yes" } else { "no" }
+            );
+            if !write_all(fd as u64, header.as_bytes()) {
+                let _ = close(fd as u64);
+                fail_log(lang, log_path, -1);
+            }
+            Some(fd as u64)
+        }
+        None => None,
     };
     let available = available_bytes();
     let needed = load_footprint(size);
@@ -660,6 +708,7 @@ pub extern "C" fn _start() -> ! {
         let mut decoder = tokenizer.stream();
         let mut generated = 0usize;
         let mut generated_ids: Vec<u32> = Vec::new();
+        let mut reply = String::new();
         let mut stopped = false;
         CANCEL_CODE.store(0, Ordering::Release);
         let limit = max_tokens.unwrap_or(usize::MAX);
@@ -685,6 +734,7 @@ pub extern "C" fn _start() -> ! {
             generated_ids.push(next);
             let piece = decoder.push(next);
             if !piece.is_empty() {
+                reply.push_str(&piece);
                 stream.push(&piece);
             }
             generated += 1;
@@ -705,6 +755,7 @@ pub extern "C" fn _start() -> ! {
         }
         let tail = decoder.finish();
         if !tail.is_empty() {
+            reply.push_str(&tail);
             stream.push(&tail);
         }
         let elapsed = uptime_ms().saturating_sub(started);
@@ -722,6 +773,24 @@ pub extern "C" fn _start() -> ! {
             }
             println!();
         }
+        if let Some(fd) = log_fd {
+            let block = format_turn(&TurnLog {
+                prompt,
+                response: &reply,
+                prefill_tokens: tokens.len(),
+                prefill_ms,
+                generated,
+                elapsed_ms: elapsed,
+                context_used: model.position(),
+                context_capacity: capacity,
+                ids: &generated_ids,
+                show_ids,
+            });
+            if !write_all(fd, block.as_bytes()) {
+                let _ = close(fd);
+                fail_log(lang, log_path.as_deref().unwrap_or("?"), -1);
+            }
+        }
         if bye {
             break;
         }
@@ -733,6 +802,9 @@ pub extern "C" fn _start() -> ! {
         set_style(Style::Hint as u8);
         println!();
         println!("{}", text(Msg::ChatBye, lang));
+    }
+    if let Some(fd) = log_fd {
+        let _ = close(fd);
     }
     let _ = set_busy(false);
     let _ = set_prompt("", "");

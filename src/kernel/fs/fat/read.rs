@@ -42,10 +42,12 @@ impl FatReader {
         let value = self
             .fs
             .read_fat_entry_cached(drive, cluster, &mut self.fat_cache)?;
-        if self.fs.is_eoc(value) || value < 2 {
+        if self.fs.is_eoc(value) || value == 0 {
             Ok(None)
-        } else {
+        } else if self.fs.valid_cluster(value) {
             Ok(Some(value))
+        } else {
+            Err(FsError::Corrupt)
         }
     }
 
@@ -70,13 +72,14 @@ impl FatReader {
         if offset == 0 {
             return Ok(());
         }
+        if !self.fs.valid_cluster(self.cur_cluster) {
+            return Err(FsError::Corrupt);
+        }
         let mut clusters = offset / cluster_bytes;
+        let mut power = 1u64;
+        let mut lam = 0u64;
+        let mut tortoise = self.cur_cluster;
         while clusters > 0 {
-            if self.cur_cluster < 2 {
-                self.finished = true;
-                self.bytes_left = 0;
-                return Ok(());
-            }
             let Some(next) = self.next_cached(drive, self.cur_cluster)? else {
                 self.finished = true;
                 self.bytes_left = 0;
@@ -84,6 +87,15 @@ impl FatReader {
             };
             self.cur_cluster = next;
             clusters -= 1;
+            lam += 1;
+            if self.cur_cluster == tortoise {
+                return Err(FsError::Corrupt);
+            }
+            if lam == power {
+                tortoise = self.cur_cluster;
+                power = power.saturating_mul(2);
+                lam = 0;
+            }
         }
         let within = offset % cluster_bytes;
         self.sector_in_cluster = (within / 512) as u32;
@@ -95,8 +107,8 @@ impl FatReader {
         if self.bytes_left == 0 || self.finished {
             return Ok(());
         }
-        if self.cur_cluster < 2 {
-            return Err(FsError::ReadError);
+        if !self.fs.valid_cluster(self.cur_cluster) {
+            return Err(FsError::Corrupt);
         }
         let in_cluster = self
             .fs
@@ -108,7 +120,11 @@ impl FatReader {
             self.finished = true;
             return Ok(());
         }
-        let lba = self.fs.cluster_to_lba(self.cur_cluster) + self.sector_in_cluster;
+        let lba = self
+            .fs
+            .cluster_to_lba(self.cur_cluster)?
+            .checked_add(self.sector_in_cluster)
+            .ok_or(FsError::Corrupt)?;
         self.cache.resize(count as usize * 512, 0);
         drive.read_sectors(lba, count, &mut self.cache)?;
         self.cache_offset = self.byte_in_sector as usize;
@@ -131,6 +147,9 @@ impl FileReader for FatReader {
     }
 
     fn read(&mut self, drive: &dyn BlockDevice, buf: &mut [u8]) -> Result<usize, FsError> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
         if self.cache_offset >= self.cache.len() {
             self.cache.clear();
             self.cache_offset = 0;

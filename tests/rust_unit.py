@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+TIMEOUT_SECONDS = 60
 
 
 def rustc_path() -> str | None:
@@ -32,12 +33,16 @@ def run_rust_unit_tests(source: Path, name: str) -> None:
         errors="replace",
     )
     assert compile_result.returncode == 0, compile_result.stderr
-    run_result = subprocess.run(
-        [str(output)],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    try:
+        run_result = subprocess.run(
+            [str(output)],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"Rust unit tests timed out after {TIMEOUT_SECONDS} s: {name}")
     assert run_result.returncode == 0, run_result.stdout + run_result.stderr

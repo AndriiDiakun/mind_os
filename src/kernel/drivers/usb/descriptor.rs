@@ -5,8 +5,8 @@ use crate::kernel::drivers::usb::error::UsbError;
 use crate::kernel::drivers::usb::host::UsbHost;
 use crate::kernel::drivers::usb::protocol::{
     SetupPacket, CONFIG_DESCRIPTOR_HEADER_SIZE, DESCRIPTOR_CONFIGURATION, DESCRIPTOR_ENDPOINT,
-    DESCRIPTOR_INTERFACE, DEVICE_DESCRIPTOR_SIZE, ENDPOINT_DESCRIPTOR_SIZE, ENDPOINT_TRANSFER_MASK,
-    INTERFACE_DESCRIPTOR_SIZE,
+    DESCRIPTOR_HID, DESCRIPTOR_HID_REPORT, DESCRIPTOR_INTERFACE, DEVICE_DESCRIPTOR_SIZE,
+    ENDPOINT_DESCRIPTOR_SIZE, ENDPOINT_TRANSFER_MASK, INTERFACE_DESCRIPTOR_SIZE,
 };
 
 pub struct DeviceDescriptor {
@@ -63,6 +63,7 @@ pub struct InterfaceDescriptor {
     pub class: u8,
     pub subclass: u8,
     pub protocol: u8,
+    pub report_descriptor_len: u16,
     pub endpoints: Vec<EndpointDescriptor>,
 }
 
@@ -111,8 +112,25 @@ pub fn parse_interfaces(data: &[u8]) -> Vec<InterfaceDescriptor> {
                     class: body[5],
                     subclass: body[6],
                     protocol: body[7],
+                    report_descriptor_len: 0,
                     endpoints: Vec::new(),
                 });
+            }
+            DESCRIPTOR_HID if length >= 9 => {
+                if let Some(interface) = interfaces.last_mut() {
+                    let count = body[5] as usize;
+                    for index in 0..count {
+                        let at = 6 + index * 3;
+                        if at + 3 > length {
+                            break;
+                        }
+                        if body[at] == DESCRIPTOR_HID_REPORT {
+                            interface.report_descriptor_len =
+                                u16::from_le_bytes([body[at + 1], body[at + 2]]);
+                            break;
+                        }
+                    }
+                }
             }
             DESCRIPTOR_ENDPOINT if length >= ENDPOINT_DESCRIPTOR_SIZE => {
                 if let Some(interface) = interfaces.last_mut() {

@@ -2,6 +2,7 @@ pub mod ahci;
 pub mod ata;
 pub mod ata_identify;
 pub mod block;
+pub mod block_range;
 pub mod cpu;
 pub mod display;
 pub mod hid_core;

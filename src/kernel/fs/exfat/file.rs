@@ -25,14 +25,29 @@ impl ExFatReader {
     }
 
     fn seek_cluster(&mut self, drive: &dyn BlockDevice, target: u64) -> Result<u32, FsError> {
+        if target >= self.layout.cluster_count as u64 {
+            return Err(FsError::Corrupt);
+        }
         if target < self.cluster_index {
             self.cluster = self.stream.first_cluster;
             self.cluster_index = 0;
         }
+        let mut power = 1u64;
+        let mut lam = 0u64;
+        let mut tortoise = self.cluster;
         while self.cluster_index < target {
             let next = fat::next(drive, &self.layout, self.cluster)?.ok_or(FsError::Corrupt)?;
             self.cluster = next;
             self.cluster_index += 1;
+            lam += 1;
+            if self.cluster == tortoise {
+                return Err(FsError::Corrupt);
+            }
+            if lam == power {
+                tortoise = self.cluster;
+                power = power.saturating_mul(2);
+                lam = 0;
+            }
         }
         Ok(self.cluster)
     }
@@ -46,7 +61,11 @@ impl ExFatReader {
         if buf.is_empty() || offset >= self.stream.data_len {
             return Ok(0);
         }
-        let len = ((self.stream.data_len - offset) as usize).min(buf.len());
+        if self.stream.data_len > self.layout.capacity_bytes() {
+            return Err(FsError::Corrupt);
+        }
+        let available = self.stream.data_len - offset;
+        let len = (buf.len() as u64).min(available) as usize;
         if self.stream.no_fat_chain {
             stream::read_contiguous(
                 drive,
@@ -60,13 +79,16 @@ impl ExFatReader {
         let cluster_size = self.layout.cluster_size as u64;
         let mut done = 0usize;
         while done < len {
-            let pos = offset + done as u64;
+            let pos = offset.checked_add(done as u64).ok_or(FsError::Corrupt)?;
             let index = pos / cluster_size;
             let within = pos % cluster_size;
             let cluster = self.seek_cluster(drive, index)?;
             let base = self.layout.cluster_lba(cluster);
             let remaining = (cluster_size - within) as usize;
             let take = (len - done).min(remaining);
+            if take == 0 {
+                return Err(FsError::Corrupt);
+            }
             let sector = (within / 512) as u32;
             let skip = (within % 512) as usize;
             if skip == 0 && take % 512 == 0 {

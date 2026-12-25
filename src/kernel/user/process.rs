@@ -27,6 +27,7 @@ pub enum Event {
     Wait(Option<u32>),
     Exec(String),
     Edit(String),
+    Pager(String),
     Exited(u64),
     Faulted(fault::Fault),
 }
@@ -189,6 +190,16 @@ impl Process {
             self.state = State::Yielded;
             return Step {
                 event: Event::Edit(path),
+                lines,
+            };
+        }
+
+        if let Some((context, path)) = syscall::take_pager() {
+            let space = self.space_mut();
+            space.context = context;
+            self.state = State::Yielded;
+            return Step {
+                event: Event::Pager(path),
                 lines,
             };
         }

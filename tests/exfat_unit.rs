@@ -427,7 +427,7 @@ mod tests {
     }
 
     fn mount(disk: &MemDisk) -> ExFat {
-        ExFat::open_at(disk, 0, SECTORS).unwrap()
+        ExFat::open_at(disk, 0, disk.sectors()).unwrap()
     }
 
     fn read_file(fs: &ExFat, disk: &MemDisk, dir: u64, name: &str) -> Vec<u8> {
@@ -437,6 +437,113 @@ mod tests {
         let got = reader.read(disk, &mut data).unwrap();
         data.truncate(got);
         data
+    }
+
+    fn set_checksum(sector: &[u8], at: usize, count: usize) -> u16 {
+        let mut sum = 0u16;
+        for index in 0..count {
+            for offset in 0..32 {
+                if index == 0 && (offset == 2 || offset == 3) {
+                    continue;
+                }
+                sum = (sum >> 1) | ((sum & 1) << 15);
+                sum = sum.wrapping_add(sector[at + index * 32 + offset] as u16);
+            }
+        }
+        sum
+    }
+
+    fn patch_root_file(
+        disk: &MemDisk,
+        at: usize,
+        first_cluster: Option<u32>,
+        data_len: u64,
+        flags: u8,
+    ) {
+        let mut root = disk.sector(HEAP_LBA);
+        let count = 1 + root[at + 1] as usize;
+        let stream = at + 32;
+        root[stream + 1] = flags;
+        root[stream + 8..stream + 16].copy_from_slice(&data_len.to_le_bytes());
+        if let Some(cluster) = first_cluster {
+            root[stream + 20..stream + 24].copy_from_slice(&cluster.to_le_bytes());
+        }
+        root[stream + 24..stream + 32].copy_from_slice(&data_len.to_le_bytes());
+        let checksum = set_checksum(&root, at, count);
+        root[at + 2..at + 4].copy_from_slice(&checksum.to_le_bytes());
+        disk.write_sector(HEAP_LBA, &root).unwrap();
+    }
+
+    fn set_fat_entry(disk: &MemDisk, cluster: u32, value: u32) {
+        let mut fat = disk.sector(1);
+        let at = cluster as usize * 4;
+        fat[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        disk.write_sector(1, &fat).unwrap();
+    }
+
+    #[test]
+    fn rejects_oversized_and_cyclic_exfat_metadata() {
+        let disk = build_image();
+        let fs = mount(&disk);
+        let root = fs.root();
+        fs.write_file(&disk, root, "bad.bin", b"x").unwrap();
+        patch_root_file(&disk, 64, None, 1u64 << 30, 0x01);
+        assert_eq!(
+            fs.lookup(&disk, root, "bad.bin").unwrap_err(),
+            FsError::Corrupt
+        );
+        assert_eq!(
+            fs.delete_file(&disk, root, "bad.bin").unwrap_err(),
+            FsError::Corrupt
+        );
+
+        let disk = build_image();
+        let fs = mount(&disk);
+        let root = fs.root();
+        fs.write_file(&disk, root, "cycle.bin", &vec![b'A'; 1024]).unwrap();
+        set_fat_entry(&disk, 5, 5);
+        patch_root_file(&disk, 64, Some(5), 2048, 0x01);
+        let entry = fs.lookup(&disk, root, "cycle.bin").unwrap();
+        let mut reader = fs.open(&disk, &entry).unwrap();
+        assert_eq!(
+            reader.read_at(&disk, 1536, &mut [0u8; 1]).unwrap_err(),
+            FsError::Corrupt
+        );
+        assert_eq!(
+            fs.delete_file(&disk, root, "cycle.bin").unwrap_err(),
+            FsError::Corrupt
+        );
+
+        let disk = build_image();
+        let fs = mount(&disk);
+        let root = fs.root();
+        fs.write_file(&disk, root, "span.bin", b"x").unwrap();
+        patch_root_file(&disk, 64, Some(65), 32_768, 0x03);
+        assert_eq!(
+            fs.delete_file(&disk, root, "span.bin").unwrap_err(),
+            FsError::Corrupt
+        );
+
+        let disk = build_image();
+        let fs = mount(&disk);
+        let root = fs.root();
+        fs.write_file(&disk, root, "dec.bin", &vec![b'B'; 1024]).unwrap();
+        set_fat_entry(&disk, 5, 0xFFFF_FFFF);
+        set_fat_entry(&disk, 20, 5);
+        patch_root_file(&disk, 64, Some(20), 1024, 0x01);
+        fs.delete_file(&disk, root, "dec.bin").unwrap();
+
+        let disk = build_image();
+        let fs = mount(&disk);
+        let root = fs.root();
+        fs.write_file(&disk, root, "pair.bin", &vec![b'C'; 1024]).unwrap();
+        set_fat_entry(&disk, 5, 6);
+        set_fat_entry(&disk, 6, 5);
+        patch_root_file(&disk, 64, Some(5), 4096, 0x01);
+        assert_eq!(
+            fs.delete_file(&disk, root, "pair.bin").unwrap_err(),
+            FsError::Corrupt
+        );
     }
 
     #[test]

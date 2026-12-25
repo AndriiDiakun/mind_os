@@ -2,6 +2,7 @@ pub mod chip_layout;
 pub mod commands;
 pub mod dashboard;
 pub mod editor;
+pub mod history;
 pub mod line_edit;
 pub mod listing;
 pub mod pager;
@@ -21,7 +22,7 @@ use u8g2_fonts::{FontRenderer, U8g2TextStyle};
 use crate::kernel::drivers::block::BlockDevice;
 use crate::kernel::drivers::cpu::CpuInfo;
 use crate::kernel::drivers::keys::Key;
-use crate::kernel::fs::{err_text, FsContext, VfsManager};
+use crate::kernel::fs::{err_text, FsContext, OpenFile, VfsManager};
 use crate::kernel::services::{console, input};
 use crate::kernel::ui::Metrics;
 use crate::kernel::sysinfo;
@@ -120,8 +121,10 @@ struct EditSession {
     context: FsContext,
 }
 
-const INPUT_HISTORY_LIMIT: usize = 5;
-const SESSION_HISTORY_LIMIT: usize = 8;
+struct PagerSession {
+    pid: u32,
+    generation: u64,
+}
 
 #[derive(Default)]
 pub struct TerminalDirty {
@@ -148,6 +151,7 @@ pub struct KernelTerminal {
     capacity: usize,
     history_scroll: usize,
     pager: Option<Pager>,
+    pager_session: Option<PagerSession>,
     auto_pager: bool,
     dirty: TerminalDirty,
     metrics: Metrics,
@@ -174,6 +178,7 @@ pub struct KernelTerminal {
     session_hint: String,
     session_live: bool,
     progress_visible: bool,
+    busy_visible: bool,
     progress_tick: u64,
     session_tail: String,
     session_history: Vec<String>,
@@ -214,6 +219,7 @@ impl KernelTerminal {
             capacity: capacity.max(1),
             history_scroll: 0,
             pager: None,
+            pager_session: None,
             auto_pager: false,
             dirty: TerminalDirty {
                 full: true,
@@ -243,6 +249,7 @@ impl KernelTerminal {
             session_hint: String::new(),
             session_live: false,
             progress_visible: false,
+            busy_visible: false,
             progress_tick: 0,
             session_tail: String::new(),
             session_history: Vec::new(),
@@ -385,7 +392,7 @@ impl KernelTerminal {
     }
 
     fn scroll_steps(&mut self, lines: usize, up: bool) {
-        if self.pager.is_some() || self.editor.is_some() || lines == 0 {
+        if self.editor.is_some() || lines == 0 {
             return;
         }
         if up {
@@ -396,12 +403,35 @@ impl KernelTerminal {
         self.dirty.full = true;
     }
 
-    pub fn scroll_by(&mut self, detents: i32) {
+    pub fn scroll_by(&mut self, detents: i32, vfs: &VfsManager) {
         if detents == 0 {
             return;
         }
-        let lines = (detents.unsigned_abs().min(16) as usize) * SCROLL_LINES_PER_DETENT;
-        self.scroll_steps(lines, detents > 0);
+        let count = detents.unsigned_abs().min(16) as usize;
+        if self.pager.is_some() {
+            self.scroll_pager(detents > 0, count, vfs);
+            return;
+        }
+        self.scroll_steps(count * SCROLL_LINES_PER_DETENT, detents > 0);
+    }
+
+    fn scroll_pager(&mut self, up: bool, detents: usize, vfs: &VfsManager) {
+        if self.editor.is_some() {
+            return;
+        }
+        self.auto_pager = false;
+        for _ in 0..detents {
+            if self.pager.is_none() {
+                break;
+            }
+            if up {
+                self.scroll_steps(SCROLL_LINES_PER_DETENT, true);
+            } else if self.history_scroll > 0 {
+                self.scroll_steps(SCROLL_LINES_PER_DETENT, false);
+            } else {
+                self.fill_pager_page(vfs);
+            }
+        }
     }
 
     fn scroll_page(&mut self, up: bool) {
@@ -420,6 +450,15 @@ impl KernelTerminal {
     fn clear_screen(&mut self) {
         if let Some(session) = self.edit_session.take() {
             user::sched::wake_edit(
+                session.pid,
+                user::abi::errno(user::abi::EAGAIN),
+                session.generation,
+            );
+        }
+        if let Some(session) = self.pager_session.take() {
+            self.pager = None;
+            self.auto_pager = false;
+            user::sched::wake_pager(
                 session.pid,
                 user::abi::errno(user::abi::EAGAIN),
                 session.generation,
@@ -535,7 +574,7 @@ impl KernelTerminal {
             return;
         }
         if self.pager.is_some() {
-            self.handle_pager_key(key);
+            self.handle_pager_key(key, vfs);
             return;
         }
         self.close_menu();
@@ -651,6 +690,36 @@ impl KernelTerminal {
                 self.push_line(String::from(tr(Msg::EditorBinary)), theme::red());
                 user::sched::wake_edit(job.pid, user::abi::errno(user::abi::EINVAL), job.generation);
             }
+        }
+    }
+
+    pub fn start_user_pager(&mut self, job: user::pager::Job, vfs: &VfsManager) {
+        self.pager_session = Some(PagerSession {
+            pid: job.pid,
+            generation: job.generation,
+        });
+        self.open_file_pager(job.path, job.handle, vfs);
+    }
+
+    fn open_file_pager(&mut self, path: String, handle: OpenFile, vfs: &VfsManager) {
+        self.selection = None;
+        let mut header = String::from(tr(Msg::CatHeaderPrefix));
+        header.push_str(&path);
+        self.push_line(header, theme::mauve());
+        if handle.size() == 0 {
+            self.push_line(String::from(tr(Msg::EmptyFile)), theme::overlay());
+            self.finish_pager_session(0);
+            return;
+        }
+        self.pager = Some(Pager::file(handle, self.metrics, self.text_px));
+        self.auto_pager = false;
+        self.dirty.full = true;
+        self.fill_pager_page(vfs);
+    }
+
+    fn finish_pager_session(&mut self, code: u64) {
+        if let Some(session) = self.pager_session.take() {
+            user::sched::wake_pager(session.pid, code, session.generation);
         }
     }
 
@@ -910,14 +979,7 @@ impl KernelTerminal {
     }
 
     fn record_history(&mut self, entered: &str) {
-        let text = String::from(entered);
-        if text.trim().is_empty() || self.input_history.last() == Some(&text) {
-            return;
-        }
-        while self.input_history.len() >= INPUT_HISTORY_LIMIT {
-            self.input_history.remove(0);
-        }
-        self.input_history.push(text);
+        history::remember(&mut self.input_history, entered);
     }
 
     fn history_previous(&mut self) {
@@ -993,15 +1055,19 @@ impl KernelTerminal {
             CommandOutput::Multiple(lines) => {
                 self.last_output
                     .extend(lines.iter().map(|(text, _)| text.clone()));
-                self.emit_output(lines)
+                self.emit_output(lines, vfs)
             }
             CommandOutput::Clear => {
                 self.last_output.clear();
                 self.clear()
             }
+            CommandOutput::StartFilePager { path, handle } => {
+                self.last_output.clear();
+                self.open_file_pager(path, handle, vfs);
+            }
             CommandOutput::StartLogPager { lines } => {
                 self.last_output = lines.clone();
-                self.start_log_pager(lines, false);
+                self.start_log_pager(lines, false, vfs);
             }
             CommandOutput::StartEditor { path, content } => {
                 self.last_output.clear();
@@ -1116,6 +1182,7 @@ impl KernelTerminal {
                 self.chat_esc_at = None;
                 self.force_exit_at = None;
                 self.hold_seen = false;
+                self.busy_visible = false;
                 self.session = Some(session);
                 self.dirty.full = true;
                 Ok(())
@@ -1231,17 +1298,8 @@ impl KernelTerminal {
     }
 
     fn record_session_history(&mut self) {
-        if self
-            .session_history
-            .last()
-            .is_some_and(|last| last == &self.input)
-        {
-            return;
-        }
-        if self.session_history.len() >= SESSION_HISTORY_LIMIT {
-            self.session_history.remove(0);
-        }
-        self.session_history.push(self.input.clone());
+        let text = self.input.clone();
+        history::remember(&mut self.session_history, &text);
     }
 
     fn set_session_input(&mut self, text: String) {
@@ -1285,6 +1343,15 @@ impl KernelTerminal {
 
     pub fn close_session(&mut self) -> bool {
         if self.session.take().is_some() {
+            if let Some(session) = self.pager_session.take() {
+                self.pager = None;
+                self.auto_pager = false;
+                user::sched::wake_pager(
+                    session.pid,
+                    user::abi::errno(user::abi::EAGAIN),
+                    session.generation,
+                );
+            }
             console::clear_progress();
             console::clear_session_text();
             console::set_input_hold(false);
@@ -1299,6 +1366,7 @@ impl KernelTerminal {
             self.chat_esc_at = None;
             self.force_exit_at = None;
             self.hold_seen = false;
+            self.busy_visible = false;
             self.push_line(String::from(tr(Msg::SessionStopped)), theme::overlay());
             self.dirty.full = true;
             true
@@ -1392,6 +1460,11 @@ impl KernelTerminal {
                 }
             }
         }
+        let busy_now = console::session_busy();
+        if busy_now != self.busy_visible {
+            self.busy_visible = busy_now;
+            self.dirty.input = true;
+        }
         let progress_now = uptime_ms();
         let progress_active = console::progress_active();
         if progress_active != self.progress_visible
@@ -1407,6 +1480,16 @@ impl KernelTerminal {
 
         self.session = None;
         self.edit_session = None;
+        self.busy_visible = false;
+        if let Some(session) = self.pager_session.take() {
+            self.pager = None;
+            self.auto_pager = false;
+            user::sched::wake_pager(
+                session.pid,
+                user::abi::errno(user::abi::EAGAIN),
+                session.generation,
+            );
+        }
         console::clear_progress();
         console::clear_session_text();
         self.session_prompt.clear();
@@ -1462,7 +1545,7 @@ impl KernelTerminal {
         self.pager.is_some() && self.auto_pager
     }
 
-    fn emit_output(&mut self, rows: Vec<(String, Rgb888)>) {
+    fn emit_output(&mut self, rows: Vec<(String, Rgb888)>, vfs: &VfsManager) {
         let needed: usize = rows
             .iter()
             .map(|(text, _)| {
@@ -1479,38 +1562,40 @@ impl KernelTerminal {
         self.pager = Some(Pager::output(rows, self.metrics, self.text_px));
         self.auto_pager = false;
         self.dirty.full = true;
-        self.fill_pager_page();
+        self.fill_pager_page(vfs);
     }
 
-    pub fn advance_pager(&mut self) {
-        self.fill_pager_page();
+    pub fn advance_pager(&mut self, vfs: &VfsManager) {
+        self.fill_pager_page(vfs);
     }
 
-    pub fn start_log_pager(&mut self, lines: Vec<String>, auto: bool) {
+    pub fn start_log_pager(&mut self, lines: Vec<String>, auto: bool, vfs: &VfsManager) {
         self.push_line(String::from(tr(Msg::LogTitle)), theme::mauve());
         self.selection = None;
         self.pager = Some(Pager::text(lines, self.metrics, self.text_px));
         self.auto_pager = auto;
         self.dirty.full = true;
-        self.fill_pager_page();
+        self.fill_pager_page(vfs);
     }
 
-    fn handle_pager_key(&mut self, key: Key) {
+    fn handle_pager_key(&mut self, key: Key, vfs: &VfsManager) {
         self.auto_pager = false;
         match key {
             Key::Char('q') | Key::Char('Q') | Key::Escape => {
                 self.pager = None;
+                self.auto_pager = false;
                 self.dirty.full = true;
                 self.push_line(String::new(), theme::text());
                 self.push_line(String::from(tr(Msg::PagerQuit)), theme::overlay());
+                self.finish_pager_session(0);
             }
             Key::Copy => self.copy_pager(),
             Key::Save | Key::Layout | Key::Paste | Key::F11 => {}
-            _ => self.fill_pager_page(),
+            _ => self.fill_pager_page(vfs),
         }
     }
 
-    fn fill_pager_page(&mut self) {
+    fn fill_pager_page(&mut self, vfs: &VfsManager) {
         if self.pager.is_none() {
             return;
         }
@@ -1527,7 +1612,7 @@ impl KernelTerminal {
         let page_len = self.capacity.saturating_sub(2);
         let mut page: Vec<(String, Rgb888)> = Vec::new();
         let state = match self.pager.as_mut() {
-            Some(pager) => pager.next_page(&mut page, page_len),
+            Some(pager) => pager.next_page(vfs, &mut page, page_len),
             None => return,
         };
 
@@ -1548,6 +1633,30 @@ impl KernelTerminal {
                 self.dirty.full = true;
                 self.push_line(String::new(), theme::text());
                 self.push_line(String::from(end), theme::overlay());
+                self.finish_pager_session(0);
+            }
+            PagerState::Binary => {
+                let size = self.pager.as_ref().map(|pager| pager.size()).unwrap_or(0);
+                self.pager = None;
+                self.auto_pager = false;
+                self.dirty.full = true;
+                let msg = format!(
+                    "{}{}{}",
+                    tr(Msg::BinaryPrefix),
+                    size,
+                    tr(Msg::BytesSuffix)
+                );
+                self.push_line(String::new(), theme::text());
+                self.push_line(msg, theme::lavender());
+                self.finish_pager_session(0);
+            }
+            PagerState::Error(err) => {
+                self.pager = None;
+                self.auto_pager = false;
+                self.dirty.full = true;
+                self.push_line(String::new(), theme::text());
+                self.push_line(String::from(err_text(err)), theme::red());
+                self.finish_pager_session(0);
             }
         }
     }
@@ -1875,7 +1984,7 @@ impl KernelTerminal {
         let text = self
             .pager
             .as_ref()
-            .map(|pager| pager.all_text())
+            .and_then(|pager| pager.all_text())
             .unwrap_or_else(|| self.history_text());
         if !text.is_empty() {
             self.clipboard = text;

@@ -4,6 +4,7 @@ use alloc::format;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use crate::kernel::drivers::hid_core::{self, PointerState, ReportSet};
 use crate::kernel::drivers::input::{MouseBatch, BUTTON_MASK};
 use crate::kernel::drivers::keymap;
 use crate::kernel::drivers::keys::{numpad_key, Key, Numpad};
@@ -14,8 +15,8 @@ use crate::kernel::drivers::usb::descriptor::{
 use crate::kernel::drivers::usb::device::{DeviceKey, UsbDevice, UsbTarget};
 use crate::kernel::drivers::usb::host::{UsbHost, INTERRUPT_DRAIN_LIMIT};
 use crate::kernel::drivers::usb::protocol::{
-    SetupPacket, ENDPOINT_DIR_IN, ENDPOINT_TRANSFER_INTERRUPT, REQUEST_GET_IDLE, REQUEST_SET_IDLE,
-    REQUEST_SET_PROTOCOL,
+    SetupPacket, DESCRIPTOR_HID_REPORT, ENDPOINT_DIR_IN, ENDPOINT_TRANSFER_INTERRUPT,
+    REQUEST_GET_IDLE, REQUEST_SET_IDLE, REQUEST_SET_PROTOCOL,
 };
 use crate::kernel::drivers::usb::Budget;
 use crate::kernel::utils::bootlog;
@@ -27,9 +28,11 @@ const HID_SUBCLASS_BOOT: u8 = 0x01;
 const HID_PROTOCOL_KEYBOARD: u8 = 0x01;
 const HID_PROTOCOL_MOUSE: u8 = 0x02;
 const HID_PROTOCOL_BOOT: u16 = 0;
+const HID_PROTOCOL_REPORT: u16 = 1;
 
 const KEYBOARD_REPORT_BYTES: usize = 8;
 const MOUSE_REPORT_BYTES: usize = 3;
+const MOUSE_LOG_REPORTS: u8 = 3;
 const REPORT_BUFFER_BYTES: usize = 32;
 const KEY_SLOTS: usize = 6;
 const QUEUE_LIMIT: usize = 32;
@@ -88,6 +91,9 @@ struct Mouse {
     buttons: u8,
     started: bool,
     errored: bool,
+    reports: Option<ReportSet>,
+    state: PointerState,
+    logged: u8,
 }
 
 static KEYBOARDS: SpinMutex<Vec<Keyboard>> = SpinMutex::new(Vec::new());
@@ -217,14 +223,14 @@ pub fn poll(hosts: &mut [Box<dyn UsbHost>]) -> Option<Key> {
     None
 }
 
-pub fn poll_mouse(hosts: &mut [Box<dyn UsbHost>]) -> MouseBatch {
+pub fn poll_mouse(hosts: &mut [Box<dyn UsbHost>], screen_w: i32, screen_h: i32) -> MouseBatch {
     let mut batch = MouseBatch::new();
     let mut mice = MICE.lock();
     for mouse in mice.iter_mut() {
         let Some(host) = hosts.get_mut(mouse.host) else {
             continue;
         };
-        mouse.service(host.as_mut(), &mut batch);
+        mouse.service(host.as_mut(), &mut batch, screen_w, screen_h);
     }
     batch
 }
@@ -450,11 +456,21 @@ fn attach_mouse(
     else {
         return;
     };
+    let reports = read_mouse_descriptor(host, target, &interface);
+    let report_bytes = reports
+        .as_ref()
+        .map(|set| set.max_input_bytes())
+        .unwrap_or(MOUSE_REPORT_BYTES);
+    let protocol_value = if reports.is_some() {
+        HID_PROTOCOL_REPORT
+    } else {
+        HID_PROTOCOL_BOOT
+    };
     let protocol = host.control_write(
         target,
         SetupPacket::class_out_interface(
             REQUEST_SET_PROTOCOL,
-            HID_PROTOCOL_BOOT,
+            protocol_value,
             interface.number as u16,
         ),
     );
@@ -462,14 +478,29 @@ fn attach_mouse(
         target,
         SetupPacket::class_out_interface(REQUEST_SET_IDLE, 0, interface.number as u16),
     );
-    bootlog::log(&format!(
-        "USB: HID mouse at addr {} (vid {:#06x} pid {:#06x}): SET_PROTOCOL={}, SET_IDLE={}\n",
-        address,
-        vendor_id,
-        product_id,
-        setup_result(&protocol),
-        setup_result(&idle)
-    ));
+    if let Some(set) = &reports {
+        let wheel = set.layouts().iter().any(|layout| layout.wheel.is_some());
+        bootlog::log(&format!(
+            "USB: HID mouse at addr {} (vid {:#06x} pid {:#06x}): report descriptor ok, {} report(s), {} byte report, wheel {}, SET_PROTOCOL(report)={}, SET_IDLE={}\n",
+            address,
+            vendor_id,
+            product_id,
+            set.layouts().len(),
+            report_bytes,
+            wheel,
+            setup_result(&protocol),
+            setup_result(&idle)
+        ));
+    } else {
+        bootlog::log(&format!(
+            "USB: HID mouse at addr {} (vid {:#06x} pid {:#06x}): SET_PROTOCOL={}, SET_IDLE={}\n",
+            address,
+            vendor_id,
+            product_id,
+            setup_result(&protocol),
+            setup_result(&idle)
+        ));
+    }
     let Some(pipe) = host.open_interrupt(
         target,
         endpoint.address,
@@ -488,7 +519,7 @@ fn attach_mouse(
         vendor_id,
         product_id,
         endpoint.address,
-        MOUSE_REPORT_BYTES,
+        report_bytes,
         endpoint.max_packet,
         endpoint.interval
     ));
@@ -503,7 +534,59 @@ fn attach_mouse(
         buttons: 0,
         started: false,
         errored: false,
+        reports,
+        state: PointerState::new(),
+        logged: 0,
     });
+}
+
+fn read_mouse_descriptor(
+    host: &mut dyn UsbHost,
+    target: UsbTarget,
+    interface: &InterfaceDescriptor,
+) -> Option<ReportSet> {
+    let requested = interface.report_descriptor_len as usize;
+    if requested == 0 || requested > hid_core::MAX_REPORT_DESCRIPTOR {
+        bootlog::log(&format!(
+            "USB: HID mouse at addr {}: report descriptor length {} unavailable\n",
+            target.address, requested
+        ));
+        return None;
+    }
+    let length = requested.min(host.max_transfer());
+    if length == 0 {
+        return None;
+    }
+    let mut raw = alloc::vec![0u8; length];
+    if let Err(error) = host.control_read(
+        target,
+        SetupPacket::get_descriptor(DESCRIPTOR_HID_REPORT, interface.number, length as u16),
+        &mut raw,
+    ) {
+        bootlog::log(&format!(
+            "USB: HID mouse at addr {}: report descriptor read failed ({:?})\n",
+            target.address, error
+        ));
+        return None;
+    }
+    let reports = hid_core::parse(&raw);
+    if !reports.has_pointer() {
+        bootlog::log(&format!(
+            "USB: HID mouse at addr {}: report descriptor has no pointer\n",
+            target.address
+        ));
+        return None;
+    }
+    if reports.max_input_bytes() > REPORT_BUFFER_BYTES {
+        bootlog::log(&format!(
+            "USB: HID mouse at addr {}: report {} bytes exceeds {} byte buffer\n",
+            target.address,
+            reports.max_input_bytes(),
+            REPORT_BUFFER_BYTES
+        ));
+        return None;
+    }
+    Some(reports)
 }
 
 fn setup_result(result: &Result<(), crate::kernel::drivers::usb::error::UsbError>) -> &'static str {
@@ -751,7 +834,13 @@ impl Keyboard {
 }
 
 impl Mouse {
-    fn service(&mut self, host: &mut dyn UsbHost, batch: &mut MouseBatch) {
+    fn service(
+        &mut self,
+        host: &mut dyn UsbHost,
+        batch: &mut MouseBatch,
+        screen_w: i32,
+        screen_h: i32,
+    ) {
         let pipe = self.pipe;
         let address = self.address;
         let vendor_id = self.vendor_id;
@@ -761,12 +850,41 @@ impl Mouse {
         let mut buffer = [0u8; REPORT_BUFFER_BYTES];
         let toggle = &mut self.toggle;
         let buttons = &mut self.buttons;
+        let reports = self.reports;
+        let mut state = self.state;
+        let mut logged = self.logged;
         let result = host.interrupt_drain(pipe, toggle, &mut buffer, &mut |report| {
-            if report.len() >= MOUSE_REPORT_BYTES {
+            if let Some(set) = reports {
+                let delta = set.decode(report, screen_w, screen_h, &mut state);
+                batch.buttons |= delta.buttons;
+                *buttons = state.buttons();
+                batch.push_motion(delta.dx, delta.dy, delta.wheel);
+            } else if report.len() >= MOUSE_REPORT_BYTES {
                 batch.push_boot_report(report);
                 *buttons = report[0] & BUTTON_MASK;
+            } else {
+                return;
+            }
+            if logged < MOUSE_LOG_REPORTS {
+                logged += 1;
+                let count = report.len().min(8);
+                let mut bytes = alloc::string::String::new();
+                for index in 0..count {
+                    if index > 0 {
+                        bytes.push(' ');
+                    }
+                    bytes.push_str(&format!("{:02x}", report[index]));
+                }
+                bootlog::log(&format!(
+                    "USB: HID mouse report addr {} ({} byte(s)): {}\n",
+                    address,
+                    report.len(),
+                    bytes
+                ));
             }
         });
+        self.state = state;
+        self.logged = logged;
         if let Err(error) = result {
             if !self.errored {
                 self.errored = true;

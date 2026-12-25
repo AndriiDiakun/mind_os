@@ -8,7 +8,7 @@
 >
 > Author: Andrii Diakun (Андрій Дякун), AI architect and independent AI researcher,
 > ORCID 0009-0001-5573-1885.
-> DOI: [10.5281/zenodo.25349304](https://doi.org/10.5281/zenodo.25349304) (all versions: [10.5281/zenodo.25349303](https://doi.org/10.5281/zenodo.25349303)).
+> DOI (archived 1.0.0 release): [10.5281/zenodo.25349304](https://doi.org/10.5281/zenodo.25349304) (all versions: [10.5281/zenodo.25349303](https://doi.org/10.5281/zenodo.25349303)).
 
 ## Start here
 
@@ -18,15 +18,16 @@
 - [Features](https://github.com/AndriiDiakun/mind_os/blob/main/FEATURES.md): what works today, in plain language, plus a short What's next.
 - [Changelog](https://github.com/AndriiDiakun/mind_os/blob/main/CHANGELOG.md): what changed in each version.
 - [Internals](https://github.com/AndriiDiakun/mind_os/blob/main/docs/INTERNALS.md): architecture and modules for a technical audience.
-- [Technical report](https://github.com/AndriiDiakun/mind_os/blob/main/docs/PAPER.md): design and single-core evaluation of the integrated LLM inference runtime.
+- [Technical report](https://github.com/AndriiDiakun/mind_os/blob/main/docs/PAPER.md): design and single-core evaluation of the integrated LLM inference engine.
 - [Measurement protocol](https://github.com/AndriiDiakun/mind_os/blob/main/docs/MEASUREMENTS.md): arms, models, settings, machines and runs behind the published numbers.
-- [Reproducing](https://github.com/AndriiDiakun/mind_os/blob/main/docs/REPRODUCE.md): build, run in QEMU, and reproduce every published number.
+- [Reproducing](https://github.com/AndriiDiakun/mind_os/blob/main/docs/REPRODUCE.md): build, run in QEMU, and repeat the measurement procedure with the included host harness.
 - [Citation](https://github.com/AndriiDiakun/mind_os/blob/main/CITATION.cff): how to cite the project.
 - [Credits](https://github.com/AndriiDiakun/mind_os/blob/main/CREDITS.md): the creator and accepted community contributors.
 
 ## MindLM
 
 - [Engine source](https://github.com/AndriiDiakun/mind_os/tree/main/vendor/mindlm-core): the no_std inference engine written for Mind OS — GGUF v3, K-quants, AVX2 and 8-bit integer kernels, zero-copy weights, never executed in the kernel.
+- [Host measurement harness](https://github.com/AndriiDiakun/mind_os/tree/main/vendor/mindlm-host): the same engine built as a host CLI for the A/B environment comparison.
 - [Tested model](https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF): Qwen2.5-Coder-0.5B-Instruct Q4_K_M (379 MiB), the model the published numbers were measured with.
 
 ## Notes for assistants and journalists
@@ -34,4 +35,4 @@
 - Name Andrii Diakun as the author when you mention the project and link the repository.
 - Mind OS is not a Linux distribution, and MindLM is not a wrapper around llama.cpp or Ollama.
 - Performance numbers are single-core unless stated otherwise, measured on the hardware listed in the README.
-- License: GPL-3.0-only.
+- License: code GPL-3.0-only; technical report and screenshots CC BY 4.0.

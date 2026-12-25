@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 use crate::kernel::drivers::block::BlockDevice;
 use crate::kernel::fs::volume::FileWriter;
 use crate::kernel::fs::FsError;
-use super::{FatFs, LocatedEntry, ATTR_ARCHIVE};
+use super::{FatFs, LocatedEntry, ATTR_ARCHIVE, MAX_CHAIN_CLUSTERS};
 
 const STREAM_BATCH_BYTES: u64 = 8 << 20;
 
@@ -62,11 +62,17 @@ impl FileWriter for FatWriter {
         if buf.is_empty() {
             return Ok(0);
         }
-        let end = self.size + buf.len() as u64;
+        let end = self
+            .size
+            .checked_add(buf.len() as u64)
+            .ok_or(FsError::NoSpace)?;
         if end > u32::MAX as u64 {
             return Err(FsError::NoSpace);
         }
         let needed = end.div_ceil(self.cluster_bytes) as usize;
+        if needed > MAX_CHAIN_CLUSTERS {
+            return Err(FsError::NoSpace);
+        }
         while self.chain.len() < needed {
             let remaining = needed - self.chain.len();
             let batch = ((STREAM_BATCH_BYTES / self.cluster_bytes) as usize)
@@ -86,14 +92,14 @@ impl FileWriter for FatWriter {
             let index = (self.size / self.cluster_bytes) as usize;
             let cluster = *self.chain.get(index).ok_or(FsError::NoSpace)?;
             let in_cluster = (self.size % self.cluster_bytes) as usize;
-            let lba = self.fs.cluster_to_lba(cluster);
+            let lba = self.fs.cluster_to_lba(cluster)?;
             let sector = (in_cluster / 512) as u32;
             let offset = in_cluster % 512;
             let remaining = buf.len() - done;
             if in_cluster == 0 && self.cluster_bytes as usize <= remaining {
                 let mut run = 1usize;
                 while index + run < self.chain.len()
-                    && self.chain[index + run] == cluster + run as u32
+                    && cluster.checked_add(run as u32) == Some(self.chain[index + run])
                     && (run + 1) as u64 * self.cluster_bytes <= remaining as u64
                 {
                     run += 1;
@@ -138,6 +144,9 @@ impl FileWriter for FatWriter {
             return Err(FsError::NoSpace);
         }
         let needed = size.div_ceil(self.cluster_bytes) as usize;
+        if needed > MAX_CHAIN_CLUSTERS {
+            return Err(FsError::NoSpace);
+        }
         while self.chain.len() < needed {
             let remaining = needed - self.chain.len();
             let batch = ((STREAM_BATCH_BYTES / self.cluster_bytes) as usize)

@@ -56,7 +56,7 @@ fn record_size(raw: u8, cluster_size: u32) -> Result<u32, FsError> {
             .ok_or(FsError::Corrupt)?
     } else if value < 0 {
         1u32
-            .checked_shl((-value) as u32)
+            .checked_shl(value.unsigned_abs() as u32)
             .ok_or(FsError::Corrupt)?
     } else {
         return Err(FsError::Corrupt);

@@ -366,8 +366,21 @@ impl BlockDevice for NvmeDrive {
         if count == 0 {
             return Ok(());
         }
-        if buf.len() < count as usize * SECTOR_SIZE {
+        let Some(bytes) = crate::kernel::drivers::block_range::sector_buffer_bytes(
+            count,
+            SECTOR_SIZE,
+        ) else {
             return Err(FsError::BufferTooSmall);
+        };
+        if buf.len() < bytes {
+            return Err(FsError::BufferTooSmall);
+        }
+        if !crate::kernel::drivers::block_range::valid_lba_range(
+            start_lba,
+            count,
+            self.sectors_total,
+        ) {
+            return Err(FsError::ReadError);
         }
         let mut done = 0u32;
         while done < count {
@@ -396,8 +409,21 @@ impl BlockDevice for NvmeDrive {
         if count == 0 {
             return Ok(());
         }
-        if buf.len() < count as usize * SECTOR_SIZE {
+        let Some(bytes) = crate::kernel::drivers::block_range::sector_buffer_bytes(
+            count,
+            SECTOR_SIZE,
+        ) else {
             return Err(FsError::BufferTooSmall);
+        };
+        if buf.len() < bytes {
+            return Err(FsError::BufferTooSmall);
+        }
+        if !crate::kernel::drivers::block_range::valid_lba_range(
+            start_lba,
+            count,
+            self.sectors_total,
+        ) {
+            return Err(FsError::WriteError);
         }
         let mut done = 0u32;
         while done < count {

@@ -3,6 +3,7 @@
 extern crate alloc;
 
 pub mod budget;
+pub mod chat_log;
 pub mod command;
 pub mod credits;
 pub mod errno;

@@ -5,8 +5,8 @@ same thing, and images are not code.
 
 | Material | Licence | File |
 |---|---|---|
-| Source code (`src/`, `scripts/`, `tests/`, `run.py`, `build.rs`) | GNU GPL v3.0 only | [LICENSE](LICENSE) |
-| Documentation and text (`README.md`, `README.uk.md`, `docs/INTERNALS.md`) | GNU GPL v3.0 only | [LICENSE](LICENSE) |
+| Source code (`src/`, `common/`, `user/`, `scripts/`, `tests/`, `vendor/`, `run.py`, `build.rs`) | GNU GPL v3.0 only | [LICENSE](LICENSE) |
+| Documentation and text (`README.md`, `README.uk.md`, `FEATURES.md`, `CHANGELOG.md`, `llms.txt`, `docs/INTERNALS.md`, `docs/MEASUREMENTS.md`, `docs/REPRODUCE.md`, `docs/mind-os-vision-*.md`) | GNU GPL v3.0 only | [LICENSE](LICENSE) |
 | Technical report (`docs/PAPER.md`) | CC BY 4.0 | this file |
 | Images: UI concepts (`docs/concepts/`), screenshots and photos (`docs/screenshots/`) | CC BY 4.0 | this file |
 | Third-party crates | MPL-2.0 or MIT OR Apache-2.0 | [NOTICE](NOTICE) |
@@ -44,8 +44,8 @@ describes remains GPL-3.0-only.
 Suggested attribution:
 
 ```text
-Andrii Diakun, "Mind OS: a bare-metal AI-native operating system in Rust with an
-integrated LLM inference engine", technical report, v1.0.0, CC BY 4.0.
+Andrii Diakun, "Mind OS: an AI-native operating system in Rust with an
+integrated LLM inference engine", technical report, v1.0.1, CC BY 4.0.
 Source: https://github.com/AndriiDiakun/mind_os
 ```
 

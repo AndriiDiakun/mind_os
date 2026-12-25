@@ -26,6 +26,7 @@ mind_os/
 │       └── utils/         # Timer, ACPI, AML, CMOS, logging, ports, serial
 ├── user/                  # Ring 3 crate: shell, chat, demos and syscall wrappers
 ├── vendor/mindlm-core/    # MindLM inference engine (no_std, one dependency: libm)
+├── vendor/mindlm-host/    # Host measurement CLI for MindLM (not part of mind_os.efi)
 ├── scripts/               # Build, QEMU stand, image and release tooling
 ├── tests/                 # Python and Rust host tests
 ├── docs/                  # This document, vision, report, measurements, screenshots
@@ -115,8 +116,10 @@ failures also switches to recovery.
 - `ps2` owns the i8042 controller, routes IRQ1 and IRQ12, and feeds a PS/2 keyboard and AUX
   mouse/touchpad. The driver resynchronises three-byte mouse packets and works with both mice and
   trackpads in fallback mode.
-- USB HID boot keyboards and mice are handled by `drivers::usb::hid`; all keyboards are polled on
-  every tick and their reports are merged into one queue.
+- USB HID devices are handled by `drivers::usb::hid`. Keyboards use the boot protocol; mice read
+  the HID report descriptor through the control endpoint, parse it with `hid_core`, use report
+  protocol, and fall back to boot protocol when the descriptor is unavailable. Keyboards are polled
+  on every tick and their reports are merged into one queue.
 - HID over I2C is discovered through ACPI AML namespace scanning for PNP0C50 devices, DesignWare
   and Intel LPSS controllers, and the HIDI2C descriptor protocol. Absolute coordinates are scaled
   to screen pixels; relative reports are merged with USB and PS/2 input through `MouseBatch`.
@@ -151,7 +154,10 @@ failures also switches to recovery.
   machine-wide operations (`CAP_SYS_BOOT`, `CAP_SYS_RAWIO`, `CAP_SYS_MOUNT`, `CAP_SYS_TIME`,
   `CAP_KILL`, `CAP_SYS_PTRACE`, `CAP_SYS_TTY_CONFIG`); a process can drop rights irreversibly.
 - The shell, editor, file commands, model commands and `chat` are Ring 3 programs. The kernel
-  editor is shared between the recovery console and Ring 3 through a kernel edit job.
+  editor is shared between the recovery console and Ring 3 through a kernel edit job, and the
+  streaming file pager is shared the same way, so `cat`/`read` show long files page by page in both
+  shells; the mouse wheel scrolls loaded history back and forward and loads the next page at the
+  bottom.
 - The 2 MiB user mappings are used for large `mmap_file` regions so model weights stay zero-copy
   and page-table overhead stays small.
 
@@ -159,7 +165,7 @@ failures also switches to recovery.
 
 - The terminal has a dashboard mode and a transcript mode, EN/UK message catalogues, line editing
   (cursor movement, Home/End, Backspace/Delete in the middle of a line), a pager, the full-screen
-  editor, mouse support, command history and a chat prompt. The boot screen shows the four stages
+  editor, mouse support, unique command history and a chat prompt. The boot screen shows the four stages
   and can display the live boot journal while Shift is held. After boot the `hud` theme draws the
   official dark cyan glow background and HUD corner brackets defined in `common/src/palette.rs` and
   `docs/DESIGN.md`; `theme classic` switches to the flat original palette and solid background,
@@ -195,7 +201,10 @@ failures also switches to recovery.
   keep the 32-bit cache. Attention traverses the cache by KV head so each key/value is loaded once
   per GQA group; AVX2/FMA dot, value accumulation and vectorized softmax are used on AVX2 CPUs. The
   attention code is split into cache, SIMD kernel and softmax modules. `chat` supports `-v`,
-  `-n N`, `--ids`, Esc cancellation and a Reset/exit prompt.
+  `-n N`, `--ids`, `--log FILE`, Esc cancellation and a Reset/exit prompt. System programs are stored
+  in `APPS` on the boot volume as `.mxe` files; for a plain name the loader checks `APPS` first, then
+  the current folder and the boot root, while explicit paths are read directly. The `.mxe` file is
+  still ELF inside, and `.elf` files load when named explicitly.
 - The engine is single-threaded today. The architecture, measurements and limitations are
   documented in [PAPER](PAPER.md), [MEASUREMENTS](MEASUREMENTS.md) and [REPRODUCE](REPRODUCE.md);
   the tested model files and hardware list are in README.

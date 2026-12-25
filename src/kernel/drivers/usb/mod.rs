@@ -287,12 +287,12 @@ fn key_name(key: Key) -> &'static str {
     }
 }
 
-pub fn poll_mouse() -> MouseBatch {
+pub fn poll_mouse(screen_w: i32, screen_h: i32) -> MouseBatch {
     MOUSE_CALLS.fetch_add(1, Ordering::Relaxed);
     let Some(mut hosts) = HOSTS.try_lock() else {
         return MouseBatch::new();
     };
-    let batch = hid::poll_mouse(&mut hosts);
+    let batch = hid::poll_mouse(&mut hosts, screen_w, screen_h);
     drop(hosts);
     MOUSE_POLLS.fetch_add(1, Ordering::Relaxed);
     batch

@@ -1,5 +1,5 @@
 use super::apic;
-use crate::kernel::utils::{acpi, bootlog};
+use crate::kernel::utils::{acpi, acpi_table, bootlog};
 use crate::kernel::utils::sync::SpinMutex;
 use alloc::format;
 use core::ptr::{read_volatile, write_volatile};
@@ -38,23 +38,28 @@ const MADT_SIGNATURE: u32 = u32::from_le_bytes(*b"APIC");
 const MADT_ENTRIES_OFFSET: usize = 44;
 
 fn parse_madt(madt: u64) -> bool {
-    let len = acpi::read_table_u32(madt, 4) as usize;
+    let Some(len) = acpi::table_length(acpi::read_table_u32(madt, 4), MADT_ENTRIES_OFFSET) else {
+        return false;
+    };
     let mut offset = MADT_ENTRIES_OFFSET;
     let mut ioapic_found = false;
-    while offset + 2 <= len {
+    while acpi_table::entry_end(offset, 2, len).is_some() {
         let entry_type = acpi::read_table_u8(madt, offset);
         let entry_len = acpi::read_table_u8(madt, offset + 1) as usize;
-        if entry_len < 2 || offset + entry_len > len {
+        if entry_len < 2 {
             break;
         }
+        let Some(next) = acpi_table::entry_end(offset, entry_len, len) else {
+            break;
+        };
         let entry = madt + offset as u64;
         match entry_type {
-            1 if !ioapic_found => {
+            1 if !ioapic_found && entry_len >= 12 => {
                 BASE.store(acpi::read_table_u32(entry, 4) as usize, Ordering::Relaxed);
                 GSI_BASE.store(acpi::read_table_u32(entry, 8), Ordering::Relaxed);
                 ioapic_found = true;
             }
-            2 => {
+            2 if entry_len >= 10 => {
                 let irq = acpi::read_table_u8(entry, 2) as usize;
                 let gsi = acpi::read_table_u32(entry, 4);
                 let flags = acpi::read_table_u16(entry, 8);
@@ -64,7 +69,7 @@ fn parse_madt(madt: u64) -> bool {
             }
             _ => {}
         }
-        offset += entry_len;
+        offset = next;
     }
     ioapic_found && BASE.load(Ordering::Relaxed) != 0
 }
