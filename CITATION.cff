@@ -21,8 +21,11 @@ version: 1.1.0
 date-released: 2026-12-28
 identifiers:
   - type: doi
+    value: 10.5281/zenodo.25729381
+    description: Zenodo archive of Mind OS 1.1.0
+  - type: doi
     value: 10.5281/zenodo.25349304
-    description: Zenodo archive of Mind OS 1.0.0 (latest archived release; 1.1.0 not yet archived)
+    description: Zenodo archive of Mind OS 1.0.0
   - type: doi
     value: 10.5281/zenodo.25349303
     description: Zenodo concept DOI (all versions)

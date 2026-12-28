@@ -14,7 +14,7 @@ One file on a FAT32 stick — and a computer with no installed operating system 
 
 **MindLM** is the language-model engine I wrote from scratch for this system: `no_std`, not a port of llama.cpp and no host OS underneath. It reads a GGUF file through Mind OS's own filesystems, maps the weights into a Ring 3 process with zero copies, and generates tokens with AVX2/FMA and integer 8-bit kernels while the kernel stays out of the picture.
 
-**Status:** v1.1.0 — a self-contained x86_64 OS: SMP, Ring 3 processes with capability-based rights, FAT16/32 and exFAT write with read-only NTFS, ATA/AHCI/NVMe, own USB stack with hot-plug, and local GGUF inference with MindLM. **DOI (archived 1.0.0 release):** [10.5281/zenodo.25349304](https://doi.org/10.5281/zenodo.25349304) (all versions: [10.5281/zenodo.25349303](https://doi.org/10.5281/zenodo.25349303)).
+**Status:** v1.1.0 — a self-contained x86_64 OS: SMP, Ring 3 processes with capability-based rights, FAT16/32 and exFAT write with read-only NTFS, ATA/AHCI/NVMe, own USB stack with hot-plug, and local GGUF inference with MindLM. **DOI (1.1.0 release):** [10.5281/zenodo.25729381](https://doi.org/10.5281/zenodo.25729381) (all versions: [10.5281/zenodo.25349303](https://doi.org/10.5281/zenodo.25349303)).
 
 **Targets:** 64-bit x86 PCs and Intel Macs with UEFI and a GOP-capable graphics device; tested on the machines listed below. One stick, no installer and no disk, ~10 MiB of RAM for the kernel and framebuffer (a model needs its own file size plus KV cache and buffers on top).
 
@@ -327,9 +327,8 @@ makes risky parts of the code explicit and controlled.
 
 To **run** the system you only need a USB stick and a PC. Any FAT32 stick will do; installing Rust,
 Python or QEMU is not required. Mind OS has no network stack and makes no network connections;
-everything runs offline. The ready-made USB image on the Releases page currently belongs to the
-archived 1.0.0 release; the current 1.1.0 source and the 1.0.1 campaign measurements are in the
-repository and will be archived with the next release.
+everything runs offline. The ready-made USB image on the Releases page belongs to the current
+1.1.0 release; the 1.0.1 campaign measurements and 1.1.0 controls are in the repository.
 
 1. Download `mindos_usb.img` and `SHA256SUMS.txt` from the [Releases](../../releases) page and
    verify the image checksum.

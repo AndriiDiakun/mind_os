@@ -41,7 +41,7 @@ small programs. It is not a replacement for Windows, macOS or Linux yet.
 - Answers use the sampling settings recommended in each model's official documentation by default; `--temp F`, `--top-p F`, `--top-k N`, `--seed N`, `--repeat-penalty F` and `--repeat-last-n N` override them, and `--bench` forces deterministic greedy decoding for repeatable comparisons.
 - Answers are not cut at a fixed length; they continue until the model finishes or the context is full.
 - While an answer is being written, only Esc is accepted: the first press stops it, the second ends the chat with a short goodbye. Esc during loading cancels the load and releases the memory.
-- An optional speed line shows how many tokens per second the model produces and how much context is used; `-n N` stops an answer at N tokens and `--ids` prints the generated token ids.
+- An optional speed line shows how fast the model generates and how much context is used; `-n N` stops an answer at N tokens and `--ids` prints the generated token ids.
 - `--log <file>` saves each chat turn's text, speed, context and token ids to a file on the boot drive for later comparison.
 - Long conversations can be scrolled with the mouse wheel, Ctrl+Up/Ctrl+Down or Page Up/Page Down.
 - A model that does not fit in memory is reported immediately, with the memory it needs and the memory available.
