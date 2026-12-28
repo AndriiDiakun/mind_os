@@ -1,6 +1,10 @@
 /target
 /common/target
 /user/target
+/vendor/mindlm-core/target
+/vendor/mindlm-host/target
+/vendor/mindlm-core/Cargo.lock
+/vendor/mindlm-host/Cargo.lock
 /dist
 __pycache__/
 *.pyc

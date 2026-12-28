@@ -1,6 +1,8 @@
 use core::cmp::Ordering;
 
-use crate::tokenizer::tables::{LETTER_RANGES, NUMBER_RANGES};
+use crate::tokenizer::tables::{
+    LETTER_RANGES, LOWER_WORD_RANGES, NUMBER_RANGES, UPPER_WORD_RANGES,
+};
 
 const WHITESPACE_RANGES: &[(u32, u32)] = &[
     (0x0009, 0x000D),
@@ -41,6 +43,14 @@ pub fn is_whitespace(code: u32) -> bool {
     inside(WHITESPACE_RANGES, code)
 }
 
+pub fn is_upper_word(code: u32) -> bool {
+    inside(UPPER_WORD_RANGES, code)
+}
+
+pub fn is_lower_word(code: u32) -> bool {
+    inside(LOWER_WORD_RANGES, code)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -61,5 +71,22 @@ mod tests {
         assert!(is_whitespace('\n' as u32));
         assert!(is_whitespace('\u{3000}' as u32));
         assert!(!is_whitespace('.' as u32));
+    }
+
+    #[test]
+    fn classifies_case_and_mark_classes() {
+        assert!(is_upper_word('A' as u32));
+        assert!(!is_upper_word('a' as u32));
+        assert!(!is_lower_word('A' as u32));
+        assert!(is_lower_word('a' as u32));
+        assert!(is_upper_word('Ж' as u32));
+        assert!(!is_lower_word('Ж' as u32));
+        assert!(is_lower_word('ж' as u32));
+        assert!(is_upper_word('中' as u32));
+        assert!(is_lower_word('中' as u32));
+        assert!(is_upper_word(0x0301));
+        assert!(is_lower_word(0x0301));
+        assert!(!is_upper_word('1' as u32));
+        assert!(!is_lower_word(' ' as u32));
     }
 }

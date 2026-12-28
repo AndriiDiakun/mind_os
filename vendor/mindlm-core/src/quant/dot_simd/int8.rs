@@ -16,7 +16,8 @@ fn bit(kind: TensorType) -> u32 {
         TensorType::Q5_0 => 2,
         TensorType::Q8_0 => 4,
         TensorType::Q4K => 8,
-        TensorType::Q6K => 16,
+        TensorType::Q5K => 16,
+        TensorType::Q6K => 32,
         _ => 0,
     }
 }
@@ -45,6 +46,7 @@ fn row_fn(kind: TensorType) -> Option<RowFn> {
         TensorType::Q5_0 => legacy::q5_0_row,
         TensorType::Q8_0 => legacy::q8_0_row,
         TensorType::Q4K => kquant::q4_k_row,
+        TensorType::Q5K => kquant::q5_k_row,
         TensorType::Q6K => kquant::q6_k_row,
         _ => return None,
     })
@@ -99,7 +101,7 @@ pub(super) fn dot_rows(
 ) -> Option<()> {
     let row = row_fn(kind)?;
     let mut prepared = PreparedInput::default();
-    prepared.prepare(input);
+    prepared.prepare(input).ok()?;
     unsafe { write_rows(kind, row, weights, row_bytes, &prepared, out, 1) };
     Some(())
 }
@@ -143,7 +145,7 @@ pub(super) fn dot_rows_batch(
     let mut prepared = PreparedInput::default();
     for token in 0..tokens {
         let input = &inputs[token * row_len..(token + 1) * row_len];
-        prepared.prepare(input);
+        prepared.prepare(input).ok()?;
         unsafe {
             write_rows(
                 kind,
@@ -166,11 +168,12 @@ mod tests {
     use alloc::vec;
     use alloc::vec::Vec;
 
-    const KINDS: [TensorType; 5] = [
+    const KINDS: [TensorType; 6] = [
         TensorType::Q4_0,
         TensorType::Q5_0,
         TensorType::Q8_0,
         TensorType::Q4K,
+        TensorType::Q5K,
         TensorType::Q6K,
     ];
 
@@ -197,6 +200,10 @@ mod tests {
                 TensorType::Q5_0 => put_scale(block, 0, 0x3A00),
                 TensorType::Q8_0 => put_scale(block, 0, 0x3C00),
                 TensorType::Q4K => {
+                    put_scale(block, 0, 0x3C00);
+                    put_scale(block, 2, 0x3800);
+                }
+                TensorType::Q5K => {
                     put_scale(block, 0, 0x3C00);
                     put_scale(block, 2, 0x3800);
                 }
@@ -228,6 +235,17 @@ mod tests {
                             *byte = 0xE1;
                         }
                         for (offset, byte) in block[16..144].iter_mut().enumerate() {
+                            *byte = if offset % 2 == 0 { 0x0F } else { 0xF0 };
+                        }
+                    }
+                    TensorType::Q5K => {
+                        for byte in &mut block[4..16] {
+                            *byte = 0xE1;
+                        }
+                        for (offset, byte) in block[16..48].iter_mut().enumerate() {
+                            *byte = if offset % 2 == 0 { 0xFF } else { 0x00 };
+                        }
+                        for (offset, byte) in block[48..176].iter_mut().enumerate() {
                             *byte = if offset % 2 == 0 { 0x0F } else { 0xF0 };
                         }
                     }
@@ -289,7 +307,7 @@ mod tests {
             let src = build(kind, blocks_per_row * rows);
             let input = make_input(row_len);
             let mut act = PreparedInput::default();
-            act.prepare(&input);
+            act.prepare(&input).expect("prepare");
             let mut got = vec![0f32; rows];
             dot_rows(kind, &src, row_bytes, &input, &mut got).expect("rows");
             for (index, value) in got.iter().enumerate() {
@@ -356,7 +374,7 @@ mod tests {
             let src = build(kind, blocks_per_row * rows);
             let input = make_input(row_len);
             let mut prepared = PreparedInput::default();
-            prepared.prepare(&input);
+            prepared.prepare(&input).expect("prepare");
             let mut direct = vec![0f32; rows];
             let mut from_prepared = vec![0f32; rows];
             dot_rows(kind, &src, row_bytes, &input, &mut direct).expect("direct");

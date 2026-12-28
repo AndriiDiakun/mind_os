@@ -1,9 +1,9 @@
 #![no_std]
 #![no_main]
 
-use mindos_user::shell;
+use mindos_user::{shell, versions};
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
-    shell::run(false)
+    shell::run(false, "init", versions::INIT)
 }

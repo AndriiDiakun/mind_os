@@ -30,6 +30,15 @@ pub fn resolve(text: &str, file: Option<&Path>, stdin: bool) -> Result<Source, S
     })
 }
 
+pub fn require_text(text: &str) -> Result<(), String> {
+    if text.trim().is_empty() {
+        return Err(String::from(
+            "give a prompt on the command line, pass --stdin or --prompt-file",
+        ));
+    }
+    Ok(())
+}
+
 pub fn read(source: &Source) -> Result<String, String> {
     match source {
         Source::Text(text) => Ok(text.clone()),
@@ -103,5 +112,16 @@ mod tests {
         let error = resolve("hi", Some(&path), false).expect_err("conflict");
         assert_eq!(error, "--prompt-file cannot be used with prompt text");
         fs::remove_file(path).expect("remove");
+    }
+
+    #[test]
+    fn rejects_empty_and_whitespace_prompts() {
+        let error = require_text("").expect_err("empty");
+        assert_eq!(
+            error,
+            "give a prompt on the command line, pass --stdin or --prompt-file"
+        );
+        assert!(require_text(" \n\t ").is_err());
+        require_text("hello").expect("valid");
     }
 }

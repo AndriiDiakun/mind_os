@@ -44,7 +44,7 @@ def prepare_esp_disk(config: ProjectConfig, release: bool = True) -> bool:
 
         cfg_file = config.esp_dir / "SYSTEM.CFG"
         if not cfg_file.exists():
-            cfg_file.write_text("OS=mind_os\nVERSION=1.0.1\nARCH=x86_64\nMODE=Ring3\nVFS=FAT32\n", encoding="utf-8")
+            cfg_file.write_text("OS=mind_os\nVERSION=1.1.0\nARCH=x86_64\nMODE=Ring3\nVFS=FAT32\n", encoding="utf-8")
 
         log_success(f"Image copied to {config.boot_efi_file}")
         return True

@@ -340,6 +340,18 @@ mod tests {
     }
 
     #[test]
+    fn runlist_rejects_excess_runs() {
+        let mut bytes = Vec::new();
+        for _ in 0..2049 {
+            bytes.extend_from_slice(&[0x11, 0x01, 0x01]);
+        }
+        assert_eq!(
+            runlist::parse(&bytes, 0).unwrap_err(),
+            FsError::BufferTooSmall
+        );
+    }
+
+    #[test]
     fn runlist_reads_across_runs() {
         let mut disk = MemDisk::new(64);
         disk.fill(10, 0xA1);
@@ -431,6 +443,130 @@ mod tests {
         assert_eq!(
             runlist::read_at(&disk, 0, 32, 0, &runs, 0, 16, &mut buf).unwrap_err(),
             FsError::Corrupt
+        );
+    }
+
+    fn list_entry(kind: u32, lowest_vcn: u64, record: u64, sequence: u16) -> Vec<u8> {
+        let mut entry = vec![0u8; 32];
+        put_u32(&mut entry, 0, kind);
+        put_u16(&mut entry, 4, 32);
+        put_u64(&mut entry, 8, lowest_vcn);
+        put_u64(&mut entry, 16, ((sequence as u64) << 48) | record);
+        put_u16(&mut entry, 24, 1);
+        entry
+    }
+
+    fn data_segment(lowest_vcn: u64, runs: &[Run], data_size: u64) -> record::Attribute {
+        record::Attribute {
+            kind: 0x80,
+            name: Vec::new(),
+            resident: None,
+            non_resident: Some(record::NonResident {
+                runs: runs.to_vec(),
+                lowest_vcn,
+                data_size,
+                initialized_size: data_size,
+            }),
+        }
+    }
+
+    #[test]
+    fn attribute_list_decodes_entries() {
+        let mut bytes = list_entry(0x80, 0, 70, 7);
+        bytes.extend_from_slice(&list_entry(0x80, 4, 71, 8));
+        let entries = attr::parse_list(&bytes).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].kind, 0x80);
+        assert_eq!(entries[0].lowest_vcn, 0);
+        assert_eq!(entries[0].record, 70);
+        assert_eq!(entries[0].sequence, 7);
+        assert!(entries[0].name.is_empty());
+        assert_eq!((entries[1].lowest_vcn, entries[1].record, entries[1].sequence), (4, 71, 8));
+    }
+
+    #[test]
+    fn attribute_list_rejects_malformed_entries() {
+        assert_eq!(attr::parse_list(&[0u8; 25]).unwrap_err(), FsError::Corrupt);
+        let mut bytes = list_entry(0x80, 0, 70, 7);
+        put_u16(&mut bytes, 4, 16);
+        assert_eq!(attr::parse_list(&bytes).unwrap_err(), FsError::Corrupt);
+        let mut bytes = list_entry(0x80, 0, 70, 7);
+        put_u16(&mut bytes, 4, 64);
+        assert_eq!(attr::parse_list(&bytes).unwrap_err(), FsError::Corrupt);
+        let mut bytes = list_entry(0x80, 0, 70, 7);
+        bytes[6] = 4;
+        bytes[7] = 24;
+        assert_eq!(attr::parse_list(&bytes).unwrap_err(), FsError::Corrupt);
+        let mut bytes = list_entry(0x80, 0, 70, 7);
+        bytes[6] = 8;
+        bytes[7] = 28;
+        assert_eq!(attr::parse_list(&bytes).unwrap_err(), FsError::Corrupt);
+        let mut bytes = list_entry(0x80, 0, 70, 7);
+        bytes.push(0);
+        assert_eq!(attr::parse_list(&bytes).unwrap_err(), FsError::Corrupt);
+    }
+
+    #[test]
+    fn attribute_list_rejects_excess_entries() {
+        let entry = list_entry(0x80, 0, 70, 7);
+        let mut bytes = Vec::new();
+        for _ in 0..1025 {
+            bytes.extend_from_slice(&entry);
+        }
+        assert_eq!(
+            attr::parse_list(&bytes).unwrap_err(),
+            FsError::BufferTooSmall
+        );
+    }
+
+    #[test]
+    fn merge_segments_joins_contiguous_runs() {
+        let first = data_segment(0, &[Run { vcn: 0, clusters: 2, lcn: Some(10) }], 6000);
+        let second = data_segment(2, &[Run { vcn: 2, clusters: 1, lcn: Some(20) }], 6000);
+        let merged = attr::merge_segments(&[second, first], 4096).unwrap();
+        let data = merged.non_resident.as_ref().unwrap();
+        assert_eq!(data.runs.len(), 2);
+        assert_eq!(data.runs[0].vcn, 0);
+        assert_eq!(data.runs[1].vcn, 2);
+        assert_eq!(data.data_size, 6000);
+    }
+
+    #[test]
+    fn merge_segments_rejects_bad_layouts() {
+        let first = data_segment(0, &[Run { vcn: 0, clusters: 1, lcn: Some(10) }], 4096);
+        let gap = data_segment(2, &[Run { vcn: 2, clusters: 1, lcn: Some(20) }], 4096);
+        assert_eq!(attr::merge_segments(&[first.clone(), gap], 4096).unwrap_err(), FsError::Corrupt);
+        let missing_start = data_segment(1, &[Run { vcn: 1, clusters: 1, lcn: Some(20) }], 4096);
+        assert_eq!(attr::merge_segments(&[missing_start], 4096).unwrap_err(), FsError::Corrupt);
+        let too_large = data_segment(0, &[Run { vcn: 0, clusters: 1, lcn: Some(10) }], 8192);
+        assert_eq!(attr::merge_segments(&[too_large], 4096).unwrap_err(), FsError::Corrupt);
+        let mut initialized = first;
+        initialized.non_resident.as_mut().unwrap().initialized_size = 5000;
+        assert_eq!(attr::merge_segments(&[initialized], 4096).unwrap_err(), FsError::Corrupt);
+        let resident = record::Attribute {
+            kind: 0x80,
+            name: Vec::new(),
+            resident: Some(vec![1, 2, 3]),
+            non_resident: None,
+        };
+        let merged = attr::merge_segments(&[resident], 4096).unwrap();
+        assert_eq!(merged.resident.as_deref(), Some(&[1u8, 2, 3][..]));
+        assert!(merged.non_resident.is_none());
+    }
+
+    #[test]
+    fn merge_segments_rejects_excess_runs() {
+        let runs: Vec<Run> = (0..8193)
+            .map(|index| Run {
+                vcn: index as u64,
+                clusters: 1,
+                lcn: Some(100 + index as u64),
+            })
+            .collect();
+        let segment = data_segment(0, &runs, 8193 * 4096);
+        assert_eq!(
+            attr::merge_segments(&[segment], 4096).unwrap_err(),
+            FsError::BufferTooSmall
         );
     }
 
@@ -554,11 +690,13 @@ mod tests {
         attr
     }
 
-    fn nonresident_attr(
+    fn nonresident_attr_at(
         kind: u32,
         runs: &[u8],
-        data_size: u64,
+        lowest_vcn: u64,
         highest_vcn: u64,
+        data_size: u64,
+        initialized_size: u64,
     ) -> Vec<u8> {
         let len = (64 + runs.len() + 7) & !7;
         let mut attr = vec![0u8; len];
@@ -566,23 +704,38 @@ mod tests {
         put_u32(&mut attr, 4, len as u32);
         attr[8] = 1;
         put_u16(&mut attr, 0x0A, 64);
-        put_u64(&mut attr, 0x10, 0);
+        put_u64(&mut attr, 0x10, lowest_vcn);
         put_u64(&mut attr, 0x18, highest_vcn);
         put_u16(&mut attr, 0x20, 64);
         put_u64(&mut attr, 0x28, data_size);
         put_u64(&mut attr, 0x30, data_size);
-        put_u64(&mut attr, 0x38, data_size);
+        put_u64(&mut attr, 0x38, initialized_size);
         attr[64..64 + runs.len()].copy_from_slice(runs);
         attr
     }
 
-    fn file_record(sequence: u16, flags: u16, attrs: &[Vec<u8>]) -> Vec<u8> {
+    fn nonresident_attr(
+        kind: u32,
+        runs: &[u8],
+        data_size: u64,
+        highest_vcn: u64,
+    ) -> Vec<u8> {
+        nonresident_attr_at(kind, runs, 0, highest_vcn, data_size, data_size)
+    }
+
+    fn file_record_base(
+        sequence: u16,
+        flags: u16,
+        base_ref: u64,
+        attrs: &[Vec<u8>],
+    ) -> Vec<u8> {
         let mut record = vec![0u8; 1024];
         record[0..4].copy_from_slice(b"FILE");
         put_u16(&mut record, 16, sequence);
         put_u16(&mut record, 18, 1);
         put_u16(&mut record, 20, 0x38);
         put_u16(&mut record, 22, flags);
+        put_u64(&mut record, 32, base_ref);
         put_u16(&mut record, 40, 0xFFFF);
         let mut pos = 0x38usize;
         for attr in attrs {
@@ -595,6 +748,10 @@ mod tests {
         put_u32(&mut record, 28, 1024);
         apply_usa(&mut record, 512);
         record
+    }
+
+    fn file_record(sequence: u16, flags: u16, attrs: &[Vec<u8>]) -> Vec<u8> {
+        file_record_base(sequence, flags, 0, attrs)
     }
 
     fn index_entry(reference: u64, key: &[u8]) -> Vec<u8> {
@@ -690,9 +847,11 @@ mod tests {
 
         let src_key = file_name_bytes("src", DEV_RECORD, 0, 0x1000_0000, 1);
         let notes_key = file_name_bytes("notes.txt", DEV_RECORD, 200, 0x20, 1);
+        let big_key = file_name_bytes("big.bin", DEV_RECORD, 5000, 0x20, 1);
         let block = index_block(&[
             index_entry((4u64 << 48) | 66, &src_key),
             index_entry((6u64 << 48) | 68, &notes_key),
+            index_entry((7u64 << 48) | 70, &big_key),
             index_end(None),
         ]);
         disk.put(DEV_INDEX_LCN as usize * CLUSTER, &block);
@@ -705,6 +864,26 @@ mod tests {
         ] {
             disk.put(mft + number as usize * 1024, &file_record(sequence, flags, &[]));
         }
+
+        let mut data = vec![0u8; 5000];
+        for (index, byte) in data.iter_mut().enumerate() {
+            *byte = (index % 251) as u8;
+        }
+        disk.put(100 * CLUSTER, &data[..CLUSTER]);
+        disk.put(110 * CLUSTER, &data[CLUSTER..]);
+        let list = [list_entry(0x80, 0, 71, 1), list_entry(0x80, 1, 72, 2)].concat();
+        let base = file_record_base(
+            7,
+            0x0001,
+            0,
+            &[resident_attr(0x20, &list)],
+        );
+        disk.put(mft + 70 * 1024, &base);
+        let base_ref = (7u64 << 48) | 70;
+        let first = nonresident_attr_at(0x80, &[0x11, 0x01, 100, 0x00], 0, 0, 5000, 5000);
+        let second = nonresident_attr_at(0x80, &[0x11, 0x01, 110, 0x00], 1, 1, 5000, 5000);
+        disk.put(mft + 71 * 1024, &file_record_base(1, 0x0001, base_ref, &[first]));
+        disk.put(mft + 72 * 1024, &file_record_base(2, 0x0001, base_ref, &[second]));
         disk
     }
 
@@ -726,13 +905,44 @@ mod tests {
         assert_eq!(dev.node, (2u64 << 48) | DEV_RECORD);
 
         let entries = fs.read_dir(&disk, dev.node).unwrap();
-        assert_eq!(names(&entries), vec!["Cargo.toml", "notes.txt", "src"]);
+        assert_eq!(names(&entries), vec!["Cargo.toml", "big.bin", "notes.txt", "src"]);
         let cargo = entries.iter().find(|entry| entry.name == "Cargo.toml").unwrap();
         assert_eq!(cargo.size, 120);
 
         let src = fs.lookup(&disk, dev.node, "src").unwrap();
         assert!(src.is_dir);
         assert_eq!(src.node, (4u64 << 48) | 66);
+    }
+
+    #[test]
+    fn reads_file_data_through_attribute_list() {
+        let disk = ntfs_image();
+        let fs = ntfs::Ntfs::open_at(&disk, 0, TOTAL_SECTORS).unwrap();
+        let dev = fs.lookup(&disk, fs.root(), "Dev").unwrap();
+        let big = fs.lookup(&disk, dev.node, "big.bin").unwrap();
+        assert_eq!(big.size, 5000);
+        let mut reader = fs.open(&disk, &big).unwrap();
+        assert_eq!(reader.size(), 5000);
+        let mut buffer = vec![0u8; 5000];
+        assert_eq!(reader.read(&disk, &mut buffer).unwrap(), 5000);
+        for (index, byte) in buffer.iter().enumerate() {
+            assert_eq!(*byte, (index % 251) as u8, "byte {index}");
+        }
+    }
+
+    #[test]
+    fn rejects_oversized_attribute_list() {
+        let mut disk = ntfs_image();
+        let mft = MFT_LCN as usize * CLUSTER;
+        let list = nonresident_attr(0x20, &[0x11, 0x01, 100, 0x00], 128 * 1024 + 1, 32);
+        disk.put(mft + 70 * 1024, &file_record_base(7, 0x0001, 0, &[list]));
+        let fs = ntfs::Ntfs::open_at(&disk, 0, TOTAL_SECTORS).unwrap();
+        let dev = fs.lookup(&disk, fs.root(), "Dev").unwrap();
+        let big = fs.lookup(&disk, dev.node, "big.bin").unwrap();
+        assert!(matches!(
+            fs.open(&disk, &big),
+            Err(FsError::BufferTooSmall)
+        ));
     }
 
     #[test]

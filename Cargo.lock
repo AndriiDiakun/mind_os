@@ -84,7 +84,7 @@ checksum = "c3c8dda44ff03a2f238717214da50f65d5a53b45cd213a7370424ffdb6fae815"
 
 [[package]]
 name = "mind_os"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "embedded-graphics",
  "log",
@@ -104,7 +104,7 @@ dependencies = [
 
 [[package]]
 name = "mindos-common"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "mindlm-core",
 ]

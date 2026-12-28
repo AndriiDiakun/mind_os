@@ -39,7 +39,7 @@ pub fn run(path: &Path, options: &Options) -> ExitCode {
 
 fn print_rows(tensor: &Tensor, count: usize) -> ExitCode {
     let input = input_vector(tensor.row_len());
-    for index in 0..count.min(tensor.rows()) {
+    for index in 0..count.min(tensor.rows().unwrap_or(0)) {
         match tensor.dot_row(index, &input) {
             Ok(value) => println!("{index}\t{value:.9e}"),
             Err(error) => {
@@ -79,7 +79,7 @@ fn print_row(tensor: &Tensor, index: usize) -> ExitCode {
     }
     println!("dims       : {}", dims_text(tensor.dims()));
     println!("elements   : {}", tensor.elements());
-    println!("rows       : {}", tensor.rows());
+    println!("rows       : {}", tensor.rows().unwrap_or(0));
     println!("row bytes  : {}", tensor.row_bytes());
     println!("stored     : {}", size_text(tensor.bytes().len() as u64));
     println!("row        : {index}");

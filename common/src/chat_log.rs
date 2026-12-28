@@ -16,6 +16,16 @@ pub struct TurnLog<'a> {
     pub show_ids: bool,
 }
 
+pub struct SamplingHeader<'a> {
+    pub temperature: f32,
+    pub top_p: f32,
+    pub top_k: Option<usize>,
+    pub seed: u64,
+    pub repeat_penalty: f32,
+    pub repeat_last_n: usize,
+    pub profile: &'a str,
+}
+
 pub fn extract_log_option(raw: &str) -> (String, Option<String>) {
     let mut rest = String::new();
     let mut log = None;
@@ -36,6 +46,32 @@ pub fn extract_log_option(raw: &str) -> (String, Option<String>) {
         rest.push_str(token);
     }
     (rest, log)
+}
+
+pub fn format_header(
+    app: &str,
+    version: &str,
+    build_stamp: &str,
+    path: &str,
+    max_tokens: &str,
+    show_ids: bool,
+    sampling: &SamplingHeader<'_>,
+) -> String {
+    let top_k = match sampling.top_k {
+        Some(value) => format!("{value}"),
+        None => String::from("off"),
+    };
+    format!(
+        "MINDOS CHAT LOG\napp: {app} {version}\nbuild: {build_stamp}\nmodel: {path}\nmax_tokens: {max_tokens}\nids: {}\nsampling: temperature={:.2} top_p={:.2} top_k={} seed={} repeat_penalty={:.2} repeat_last_n={} profile={}\n",
+        if show_ids { "yes" } else { "no" },
+        sampling.temperature,
+        sampling.top_p,
+        top_k,
+        sampling.seed,
+        sampling.repeat_penalty,
+        sampling.repeat_last_n,
+        sampling.profile
+    )
 }
 
 pub fn format_turn(turn: &TurnLog<'_>) -> String {
@@ -89,6 +125,50 @@ mod tests {
         let (rest, log) = extract_log_option("-l OUT.TXT MODEL.GGUF --ids");
         assert_eq!(rest, "MODEL.GGUF --ids");
         assert_eq!(log.as_deref(), Some("OUT.TXT"));
+    }
+
+    #[test]
+    fn formats_header_with_app_version_and_build() {
+        let sampling = SamplingHeader {
+            temperature: 0.6,
+            top_p: 0.95,
+            top_k: Some(20),
+            seed: 42,
+            repeat_penalty: 1.3,
+            repeat_last_n: 96,
+            profile: "qwen3",
+        };
+        let text = format_header(
+            "chat",
+            "1.0.1",
+            "abc1234 2026-12-26T10:00Z",
+            "QWEN.GGUF",
+            "128",
+            true,
+            &sampling,
+        );
+        assert!(text.starts_with("MINDOS CHAT LOG\napp: chat 1.0.1\n"));
+        assert!(text.contains("\nbuild: abc1234 2026-12-26T10:00Z\nmodel: QWEN.GGUF\n"));
+        assert!(text.contains("\nmax_tokens: 128\nids: yes\n"));
+        assert!(text.contains(
+            "sampling: temperature=0.60 top_p=0.95 top_k=20 seed=42 repeat_penalty=1.30 repeat_last_n=96 profile=qwen3\n"
+        ));
+        let bench = SamplingHeader {
+            top_k: None,
+            profile: "bench",
+            ..sampling
+        };
+        let text = format_header(
+            "chat",
+            "1.0.1",
+            "abc1234",
+            "MODEL.GGUF",
+            "unlimited",
+            false,
+            &bench,
+        );
+        assert!(text.contains("\nmax_tokens: unlimited\nids: no\n"));
+        assert!(text.contains("top_k=off seed=42"));
     }
 
     #[test]

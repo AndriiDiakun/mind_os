@@ -17,7 +17,7 @@ pub const MAX_DIMENSIONS: usize = 4;
 
 const MAGIC: u32 = 0x4655_4747;
 const MAX_STRING_BYTES: u64 = 1 << 20;
-const MAX_ARRAY_ELEMENTS: u64 = 1 << 32;
+const MAX_ARRAY_ELEMENTS: u64 = 1 << 20;
 const MAX_TENSORS: u64 = 1 << 12;
 const MAX_METADATA: u64 = 1 << 12;
 const MIN_TENSOR_RECORD_BYTES: u64 = 32;
@@ -42,6 +42,7 @@ pub enum GgufError {
     NotAnArray,
     ArrayElement { expected: MetaType, found: MetaType },
     BadAlignment(u64),
+    ZeroDimension(String),
     TensorSizeOverflow(String),
     IncompatibleTensorLayout(String),
     TensorDataOutOfRange(String),
@@ -72,6 +73,7 @@ impl fmt::Display for GgufError {
                 expected.name()
             ),
             Self::BadAlignment(alignment) => write!(f, "invalid alignment {alignment}"),
+            Self::ZeroDimension(name) => write!(f, "tensor {name} has a zero dimension"),
             Self::TensorSizeOverflow(name) => write!(f, "tensor {name} size overflows"),
             Self::IncompatibleTensorLayout(name) => {
                 write!(f, "tensor {name} does not fill whole blocks")
@@ -108,9 +110,13 @@ impl TensorInfo {
     }
 
     pub fn elements(&self) -> Option<u64> {
-        self.dimensions()
-            .iter()
-            .try_fold(1u64, |total, &dim| total.checked_mul(dim))
+        self.dimensions().iter().try_fold(1u64, |total, &dim| {
+            if dim == 0 {
+                None
+            } else {
+                total.checked_mul(dim)
+            }
+        })
     }
 
     pub fn byte_len(&self) -> Option<u64> {
@@ -182,6 +188,9 @@ impl<S: TensorSource> Gguf<S> {
             let mut dims = [0u64; MAX_DIMENSIONS];
             for dim in dims.iter_mut().take(dimension_count as usize) {
                 *dim = cursor.read_u64()?;
+            }
+            if dims[..dimension_count as usize].contains(&0) {
+                return Err(GgufError::ZeroDimension(name));
             }
             let type_id = cursor.read_u32()?;
             let kind = TensorType::from_id(type_id).ok_or(GgufError::UnknownTensorType(type_id))?;
@@ -355,6 +364,23 @@ impl<S: TensorSource> Gguf<S> {
         let mut out = Vec::with_capacity(len.min(1024) as usize);
         for _ in 0..len {
             out.push(cursor.read_i32()?);
+        }
+        Ok(out)
+    }
+
+    pub fn f32_array(&self, value: &MetaValue) -> Result<Vec<f32>, GgufError> {
+        let (elem, len, data) = array_layout(value)?;
+        if elem != MetaType::F32 {
+            return Err(GgufError::ArrayElement {
+                expected: MetaType::F32,
+                found: elem,
+            });
+        }
+        let mut cursor = Cursor::new(&self.source);
+        cursor.seek(data)?;
+        let mut out = Vec::with_capacity(len.min(1024) as usize);
+        for _ in 0..len {
+            out.push(cursor.read_f32()?);
         }
         Ok(out)
     }
@@ -544,6 +570,23 @@ mod tests {
     }
 
     #[test]
+    fn rejects_zero_dimension_tensors() {
+        let mut out = Vec::new();
+        header(&mut out, 1, 0);
+        push_str(&mut out, "weight");
+        out.extend_from_slice(&3u32.to_le_bytes());
+        out.extend_from_slice(&0u64.to_le_bytes());
+        out.extend_from_slice(&u64::MAX.to_le_bytes());
+        out.extend_from_slice(&2u64.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u64.to_le_bytes());
+        assert_eq!(
+            Gguf::open(out.as_slice()).err(),
+            Some(GgufError::ZeroDimension(String::from("weight")))
+        );
+    }
+
+    #[test]
     fn rejects_tensor_past_end() {
         let mut bytes = minimal();
         bytes.truncate(bytes.len() - 16);
@@ -606,6 +649,20 @@ mod tests {
         assert_eq!(align_up(32, 32), Some(32));
         assert_eq!(align_up(33, 32), Some(64));
         assert_eq!(align_up(u64::MAX, 32), None);
+    }
+
+    #[test]
+    fn rejects_huge_metadata_array() {
+        let mut out = Vec::new();
+        header(&mut out, 0, 1);
+        push_str(&mut out, "bad");
+        out.extend_from_slice(&9u32.to_le_bytes());
+        out.extend_from_slice(&8u32.to_le_bytes());
+        out.extend_from_slice(&(MAX_ARRAY_ELEMENTS + 1).to_le_bytes());
+        assert_eq!(
+            Gguf::open(out.as_slice()).err(),
+            Some(GgufError::TooManyElements(MAX_ARRAY_ELEMENTS + 1))
+        );
     }
 
     #[test]

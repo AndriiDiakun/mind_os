@@ -2,9 +2,8 @@ use alloc::vec::Vec;
 use crate::kernel::drivers::block::BlockDevice;
 use crate::kernel::fs::volume::FileReader;
 use crate::kernel::fs::FsError;
-use super::attr;
 use super::boot::Boot;
-use super::record::FileRecord;
+use super::record::Attribute;
 use super::runlist::{self, Run};
 
 const READAHEAD_BYTES: usize = 128 * 512;
@@ -24,12 +23,12 @@ pub struct NtfsReader {
 
 impl NtfsReader {
     pub fn open(
-        record: &FileRecord,
+        data: Option<&Attribute>,
         part_start: u32,
         part_total: u32,
         boot: &Boot,
     ) -> Result<Self, FsError> {
-        let Some(data) = attr::data(record) else {
+        let Some(data) = data else {
             return Ok(Self::empty(part_start, part_total, boot));
         };
         if let Some(value) = &data.resident {

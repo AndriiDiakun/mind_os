@@ -9,7 +9,7 @@ use crate::kernel::utils::{acpi, bootlog, timer};
 use alloc::format;
 use alloc::vec::Vec;
 use core::arch::global_asm;
-use core::sync::atomic::{fence, AtomicBool, Ordering};
+use core::sync::atomic::{fence, AtomicBool, AtomicU32, Ordering};
 
 const MADT_SIGNATURE: u32 = u32::from_le_bytes(*b"APIC");
 const MADT_ENTRIES_OFFSET: usize = 44;
@@ -55,6 +55,11 @@ impl Slot {
 }
 
 static SLOTS: [Slot; MAX_APS] = [const { Slot::new() }; MAX_APS];
+static AP_COUNT: AtomicU32 = AtomicU32::new(0);
+
+pub fn ap_count() -> usize {
+    AP_COUNT.load(Ordering::Acquire) as usize
+}
 
 global_asm!(
     ".section .text",
@@ -521,6 +526,7 @@ pub extern "sysv64" fn ap_entry(cpu_index: u64) -> ! {
     }
     if index >= 1 && index <= MAX_APS {
         SLOTS[index - 1].online.store(true, Ordering::Release);
+        AP_COUNT.fetch_add(1, Ordering::Release);
     }
     x86_64::instructions::interrupts::enable();
     crate::kernel::user::sched::run_ap()

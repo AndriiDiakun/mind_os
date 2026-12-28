@@ -68,6 +68,23 @@ def send_text(monitor: HmpMonitor, text: str) -> None:
         time.sleep(KEY_DELAY if ch != "\n" else ENTER_DELAY)
 
 
+def move_mouse_relative(monitor: HmpMonitor, dx: int, dy: int) -> None:
+    while dx != 0 or dy != 0:
+        step_x = max(-120, min(120, dx))
+        step_y = max(-120, min(120, dy))
+        monitor.command(f"mouse_move {step_x} {step_y}")
+        time.sleep(0.02)
+        dx -= step_x
+        dy -= step_y
+
+
+def move_mouse_to(monitor: HmpMonitor, x: int, y: int) -> None:
+    for _ in range(20):
+        monitor.command("mouse_move -120 -120")
+        time.sleep(0.02)
+    move_mouse_relative(monitor, x, y)
+
+
 def screendump(monitor: HmpMonitor, ppm_path: Path) -> None:
     monitor.command(f"screendump {ppm_path.as_posix()}")
     deadline = time.monotonic() + 5
@@ -448,6 +465,44 @@ def main() -> int:
                 send_text(monitor, "\n")
                 time.sleep(1.0)
                 shot(monitor, shots_dir, 34, "ring3_chat_exit")
+
+                send_text(monitor, "clear\n")
+                time.sleep(0.6)
+                send_text(monitor, 'write copycmd.txt "echo copied-ok"\n')
+                time.sleep(0.9)
+                send_text(monitor, "edit copycmd.txt\n")
+                time.sleep(1.1)
+                monitor.command("sendkey ctrl-c")
+                time.sleep(0.3)
+                monitor.command("sendkey esc")
+                time.sleep(0.9)
+                monitor.command("sendkey ctrl-v")
+                time.sleep(0.4)
+                shot(monitor, shots_dir, 35, "ring3_paste_command")
+                monitor.command("sendkey ret")
+                time.sleep(0.9)
+                shot(monitor, shots_dir, 36, "ring3_paste_echo")
+                send_text(monitor, "rm copycmd.txt\n")
+                time.sleep(0.6)
+
+                send_text(monitor, "clear\ncat BIGLOG.TXT\n")
+                time.sleep(1.2)
+                move_mouse_to(monitor, 318, 125)
+                monitor.command("mouse_button 1")
+                time.sleep(0.1)
+                move_mouse_relative(monitor, 30, 0)
+                time.sleep(0.1)
+                monitor.command("mouse_button 0")
+                time.sleep(0.3)
+                monitor.command("sendkey ctrl-c")
+                time.sleep(0.2)
+                send_text(monitor, "q")
+                time.sleep(0.8)
+                monitor.command("sendkey ctrl-v")
+                time.sleep(0.4)
+                shot(monitor, shots_dir, 37, "ring3_pager_paste_command")
+                monitor.command("sendkey esc")
+                time.sleep(0.3)
 
             try:
                 monitor.command("quit")

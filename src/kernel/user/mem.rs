@@ -8,6 +8,7 @@ use crate::kernel::cpu::{self, MAX_CPUS};
 use crate::kernel::memory::paging;
 use crate::kernel::memory::paging::layout::{align_down, align_up, LARGE_PAGE_SIZE, PAGE_SIZE};
 use crate::kernel::memory::FRAME_ALLOCATOR;
+use crate::kernel::services::console;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct MmapRegion {
@@ -292,6 +293,21 @@ impl ProgramMemory {
 
 impl Drop for ProgramMemory {
     fn drop(&mut self) {
+        let small_pages = self
+            .regions
+            .iter()
+            .filter(|region| region.page_size == PAGE_SIZE)
+            .fold(0u64, |total, region| total.saturating_add(region.pages))
+            .saturating_add(
+                self.mapped_brk
+                    .saturating_sub(layout::HEAP_BASE)
+                    / PAGE_SIZE,
+            );
+        let notify =
+            mindos_common::progress::should_show_unload(small_pages) && !console::progress_active();
+        if notify {
+            console::set_progress_wait(mindos_common::progress::UNLOAD);
+        }
         for region in &self.regions {
             self.unmap_range(region.start, region.pages, region.page_size);
         }
@@ -302,6 +318,9 @@ impl Drop for ProgramMemory {
                 (self.mapped_brk - layout::HEAP_BASE) / PAGE_SIZE,
                 PAGE_SIZE,
             );
+        }
+        if notify {
+            console::clear_progress();
         }
     }
 }

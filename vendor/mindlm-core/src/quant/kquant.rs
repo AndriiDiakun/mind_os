@@ -1,6 +1,7 @@
 use super::half::read_f16;
 
 pub const Q4_K_BLOCK_BYTES: usize = 144;
+pub const Q5_K_BLOCK_BYTES: usize = 176;
 pub const Q6_K_BLOCK_BYTES: usize = 210;
 pub const BLOCK_ELEMENTS: usize = 256;
 
@@ -39,6 +40,46 @@ pub fn q4_k(src: &[u8], out: &mut [f32]) {
                 values[base + index] = factor0 * (chunk[index] & 0x0F) as f32 - offset0;
                 values[base + 32 + index] = factor1 * (chunk[index] >> 4) as f32 - offset1;
             }
+        }
+    }
+}
+
+pub fn q5_k(src: &[u8], out: &mut [f32]) {
+    for (block, values) in src
+        .chunks_exact(Q5_K_BLOCK_BYTES)
+        .zip(out.chunks_exact_mut(BLOCK_ELEMENTS))
+    {
+        let scale = read_f16(&block[0..2]);
+        let minimum = read_f16(&block[2..4]);
+        let scales = &block[4..16];
+        let qh = &block[16..48];
+        let quants = &block[48..176];
+
+        let mut is = 0;
+        let mut u1 = 1u8;
+        let mut u2 = 2u8;
+        for group in 0..4 {
+            let (scale0, min0) = scale_min(scales, is);
+            let (scale1, min1) = scale_min(scales, is + 1);
+            let factor0 = scale * scale0 as f32;
+            let offset0 = minimum * min0 as f32;
+            let factor1 = scale * scale1 as f32;
+            let offset1 = minimum * min1 as f32;
+            let chunk = &quants[group * 32..group * 32 + 32];
+            let high = &qh[..32];
+            let base = group * 64;
+
+            for index in 0..32 {
+                let high0 = if high[index] & u1 != 0 { 16 } else { 0 };
+                let high1 = if high[index] & u2 != 0 { 16 } else { 0 };
+                values[base + index] =
+                    factor0 * ((chunk[index] & 0x0F) as f32 + high0 as f32) - offset0;
+                values[base + 32 + index] =
+                    factor1 * ((chunk[index] >> 4) as f32 + high1 as f32) - offset1;
+            }
+            is += 2;
+            u1 <<= 2;
+            u2 <<= 2;
         }
     }
 }
@@ -125,6 +166,26 @@ mod tests {
         assert_eq!(scale, 54);
         assert_eq!(minimum, 51);
         assert_eq!(out[128], 3.0);
+    }
+
+    #[test]
+    fn decodes_q5_k_high_bits_and_min() {
+        let mut block = [0u8; Q5_K_BLOCK_BYTES];
+        block[0..2].copy_from_slice(&f16_bytes(0x3C00));
+        block[2..4].copy_from_slice(&f16_bytes(0x3C00));
+        block[4] = 1;
+        block[8] = 1;
+        block[16] = 1;
+        block[48] = 0x21;
+        block[49] = 0x04;
+
+        let mut out = [0f32; BLOCK_ELEMENTS];
+        q5_k(&block, &mut out);
+
+        assert_eq!(out[0], 16.0);
+        assert_eq!(out[1], 3.0);
+        assert!(out[2..32].iter().all(|&value| value == -1.0));
+        assert!(out[32..].iter().all(|&value| value == 0.0));
     }
 
     #[test]

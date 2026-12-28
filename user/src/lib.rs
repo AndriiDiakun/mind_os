@@ -7,6 +7,7 @@ mod heap;
 pub mod mapping;
 pub mod model_meta;
 pub mod shell;
+pub mod versions;
 
 use core::arch::asm;
 
@@ -143,6 +144,10 @@ pub fn uptime_ms() -> u64 {
 
 pub fn available_bytes() -> u64 {
     unsafe { syscall3(SYS_AVAIL, 0, 0, 0) }
+}
+
+pub fn heap_remaining_bytes() -> u64 {
+    heap::remaining_bytes()
 }
 
 pub fn open(path: &str, flags: u64) -> i64 {

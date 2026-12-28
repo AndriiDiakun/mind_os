@@ -1,5 +1,6 @@
 use crate::gguf::TensorType;
 use crate::quant::prepared::PreparedInput;
+use crate::quant::QuantError;
 
 mod detect;
 
@@ -29,6 +30,7 @@ fn rows_kernel(kind: TensorType, level: Level) -> Option<RowsKernel> {
             TensorType::Q5_0 => legacy::q5_0_rows,
             TensorType::Q8_0 => legacy::q8_0_rows,
             TensorType::Q4K => kquant::q4_k_rows,
+            TensorType::Q5K => kquant::q5_k_rows,
             TensorType::Q6K => kquant::q6_k_rows,
             _ => return None,
         },
@@ -37,6 +39,7 @@ fn rows_kernel(kind: TensorType, level: Level) -> Option<RowsKernel> {
             TensorType::Q5_0 => avx1::q5_0_rows,
             TensorType::Q8_0 => avx1::q8_0_rows,
             TensorType::Q4K => avx1::q4_k_rows,
+            TensorType::Q5K => avx1::q5_k_rows,
             TensorType::Q6K => avx1::q6_k_rows,
             _ => return None,
         },
@@ -53,12 +56,14 @@ fn batch_kernel(kind: TensorType, level: Level) -> Option<BatchKernel> {
         Level::Avx2 => match kind {
             TensorType::Q8_0 => legacy::q8_0_rows_batch,
             TensorType::Q4K => kquant::q4_k_rows_batch,
+            TensorType::Q5K => kquant::q5_k_rows_batch,
             TensorType::Q6K => kquant::q6_k_rows_batch,
             _ => return None,
         },
         Level::Sse41 => match kind {
             TensorType::Q8_0 => avx1::q8_0_rows_batch,
             TensorType::Q4K => avx1::q4_k_rows_batch,
+            TensorType::Q5K => avx1::q5_k_rows_batch,
             TensorType::Q6K => avx1::q6_k_rows_batch,
             _ => return None,
         },
@@ -124,17 +129,22 @@ pub fn dot_rows_batch(
 pub fn set_int8_kinds(_kinds: &[TensorType]) {}
 
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-pub(crate) fn prepare_input_avx2(input: &[f32], prepared: &mut PreparedInput) -> bool {
+pub(crate) fn prepare_input_avx2(
+    input: &[f32],
+    prepared: &mut PreparedInput,
+) -> Option<Result<(), QuantError>> {
     if level() != Level::Avx2 {
-        return false;
+        return None;
     }
-    unsafe { int8::activation::prepare_avx2(input, prepared) };
-    true
+    Some(unsafe { int8::activation::prepare_avx2(input, prepared) })
 }
 
 #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
-pub(crate) fn prepare_input_avx2(_input: &[f32], _prepared: &mut PreparedInput) -> bool {
-    false
+pub(crate) fn prepare_input_avx2(
+    _input: &[f32],
+    _prepared: &mut PreparedInput,
+) -> Option<Result<(), QuantError>> {
+    None
 }
 
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]

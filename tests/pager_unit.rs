@@ -124,6 +124,12 @@ mod theme {
     }
 }
 
+#[path = "../src/kernel/terminal/line_edit.rs"]
+mod line_edit;
+
+#[path = "../src/kernel/terminal/clipboard.rs"]
+mod clipboard;
+
 #[path = "../src/kernel/terminal/pager.rs"]
 mod pager;
 
@@ -146,10 +152,10 @@ fn collect_pages(pager: &mut Pager, vfs: &VfsManager, page_len: usize) -> (Vec<S
         let mut page = Vec::new();
         match pager.next_page(vfs, &mut page, page_len) {
             PagerState::Running => {
-                lines.extend(page.into_iter().map(|(text, _)| text));
+                lines.extend(page.into_iter().map(|line| line.text));
             }
             PagerState::Eof => {
-                lines.extend(page.into_iter().map(|(text, _)| text));
+                lines.extend(page.into_iter().map(|line| line.text));
                 saw_eof = true;
                 break;
             }
@@ -169,14 +175,15 @@ fn pages_keep_every_line_from_the_start() {
         pager.next_page(&vfs, &mut page, 2),
         PagerState::Running
     ));
-    let first: Vec<&str> = page.iter().map(|(text, _)| text.as_str()).collect();
+    let first: Vec<&str> = page.iter().map(|line| line.text.as_str()).collect();
     assert_eq!(first, vec!["a", "b"]);
+    assert!(page.iter().all(|line| !line.continuation));
     page.clear();
     assert!(matches!(
         pager.next_page(&vfs, &mut page, 2),
         PagerState::Running
     ));
-    let second: Vec<&str> = page.iter().map(|(text, _)| text.as_str()).collect();
+    let second: Vec<&str> = page.iter().map(|line| line.text.as_str()).collect();
     assert_eq!(second, vec!["c", "d"]);
     let (rest, eof) = collect_pages(&mut pager, &vfs, 2);
     assert!(eof);
@@ -187,9 +194,20 @@ fn pages_keep_every_line_from_the_start() {
 fn wrapping_survives_one_byte_reads() {
     let mut pager = file_pager(b"abcdefgh\n", 1, 4);
     let vfs = VfsManager::new(1);
-    let (lines, eof) = collect_pages(&mut pager, &vfs, 2);
-    assert!(eof);
-    assert_eq!(lines, vec!["abcd", "efgh"]);
+    let mut page = Vec::new();
+    assert!(matches!(
+        pager.next_page(&vfs, &mut page, 2),
+        PagerState::Running
+    ));
+    assert_eq!(page[0].text, "abcd");
+    assert!(!page[0].continuation);
+    assert_eq!(page[1].text, "efgh");
+    assert!(page[1].continuation);
+    page.clear();
+    assert!(matches!(
+        pager.next_page(&vfs, &mut page, 2),
+        PagerState::Eof
+    ));
 }
 
 #[test]
@@ -227,7 +245,7 @@ fn text_pager_pages_and_copies_whole_text() {
         pager.next_page(&vfs, &mut page, 2),
         PagerState::Running
     ));
-    let text: Vec<&str> = page.iter().map(|(line, _)| line.as_str()).collect();
+    let text: Vec<&str> = page.iter().map(|line| line.text.as_str()).collect();
     assert_eq!(text, vec!["one", "two"]);
     assert_eq!(pager.all_text().as_deref(), Some("one\ntwo\nthree\n"));
 }

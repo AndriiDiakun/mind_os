@@ -5,6 +5,7 @@ use crate::{brk, exit, write};
 
 struct BumpAllocator;
 
+static BUMP_BASE: AtomicUsize = AtomicUsize::new(0);
 static BUMP_NEXT: AtomicUsize = AtomicUsize::new(0);
 static BUMP_END: AtomicUsize = AtomicUsize::new(0);
 
@@ -18,6 +19,7 @@ unsafe impl GlobalAlloc for BumpAllocator {
             if base <= 0 {
                 return core::ptr::null_mut();
             }
+            BUMP_BASE.store(base as usize, Ordering::Relaxed);
             next = base as usize;
             end = next;
         }
@@ -57,9 +59,20 @@ pub fn mark() -> usize {
     if base <= 0 {
         return 0;
     }
+    BUMP_BASE.store(base as usize, Ordering::Relaxed);
     BUMP_NEXT.store(base as usize, Ordering::Relaxed);
     BUMP_END.store(base as usize, Ordering::Relaxed);
     base as usize
+}
+
+pub fn remaining_bytes() -> u64 {
+    let base = BUMP_BASE.load(Ordering::Relaxed);
+    if base == 0 {
+        return mindos_common::USER_HEAP_MAX_BYTES;
+    }
+    let next = BUMP_NEXT.load(Ordering::Relaxed);
+    let used = next.saturating_sub(base) as u64;
+    mindos_common::USER_HEAP_MAX_BYTES.saturating_sub(used)
 }
 
 pub fn reset(mark: usize) {

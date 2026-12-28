@@ -3,6 +3,8 @@ use alloc::vec::Vec;
 use crate::kernel::drivers::block::BlockDevice;
 use crate::kernel::fs::FsError;
 
+pub const MAX_RUNS_PER_RECORD: usize = 2048;
+
 #[derive(Clone, Copy, Debug)]
 pub struct Run {
     pub vcn: u64,
@@ -20,6 +22,9 @@ pub fn parse(bytes: &[u8], lowest_vcn: u64) -> Result<Vec<Run>, FsError> {
         pos += 1;
         if header == 0 {
             break;
+        }
+        if runs.len() >= MAX_RUNS_PER_RECORD {
+            return Err(FsError::BufferTooSmall);
         }
         let length_size = (header & 0x0F) as usize;
         let offset_size = (header >> 4) as usize;
@@ -45,6 +50,9 @@ pub fn parse(bytes: &[u8], lowest_vcn: u64) -> Result<Vec<Run>, FsError> {
             }
             Some(lcn as u64)
         };
+        if runs.try_reserve(1).is_err() {
+            return Err(FsError::BufferTooSmall);
+        }
         runs.push(Run {
             vcn,
             clusters,

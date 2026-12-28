@@ -49,7 +49,7 @@ pub(super) unsafe fn softmax_avx2(values: &mut [f32]) {
         let y = _mm256_max_ps(_mm256_mul_ps(diff, log2e_v), min_y);
         let n = _mm256_floor_ps(_mm256_add_ps(y, half));
         let f = _mm256_sub_ps(y, n);
-        let z = _mm256_mul_ps(f, _mm256_set1_ps(0.6931471805599453));
+        let z = _mm256_mul_ps(f, _mm256_set1_ps(core::f32::consts::LN_2));
         let mut p = _mm256_fmadd_ps(_mm256_set1_ps(1.0 / 720.0), z, _mm256_set1_ps(1.0 / 120.0));
         p = _mm256_fmadd_ps(p, z, _mm256_set1_ps(1.0 / 24.0));
         p = _mm256_fmadd_ps(p, z, _mm256_set1_ps(1.0 / 6.0));
@@ -84,5 +84,21 @@ pub(super) unsafe fn softmax_avx2(values: &mut [f32]) {
     while index < len {
         *ptr.add(index) *= inverse;
         index += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::softmax;
+
+    #[test]
+    fn extreme_values_stay_finite_and_sum_to_one() {
+        let mut values = [1000.0f32, -1000.0, 999.0, 0.0];
+        softmax(&mut values);
+        assert!(values.iter().all(|value| value.is_finite()));
+        let sum: f32 = values.iter().sum();
+        assert!((sum - 1.0).abs() < 1e-5, "sum {sum}");
+        assert!(values[0] > 0.5);
+        assert!(values[1] < 1e-6);
     }
 }

@@ -1,7 +1,8 @@
 [package]
 name = "mind_os"
-version = "1.0.1"
+version = "1.1.0"
 edition = "2021"
+autotests = false
 authors = ["Andrii Diakun"]
 description = "Experimental x86_64 operating system written from scratch in Rust: UEFI boot, own kernel, FAT16/32 and exFAT with write support, read-only NTFS, AHCI/NVMe, and a USB stack (UHCI/EHCI/xHCI)"
 license = "GPL-3.0-only"

@@ -17,65 +17,54 @@ small programs. It is not a replacement for Windows, macOS or Linux yet.
 
 - Read and write FAT16/FAT32 and exFAT drives, read NTFS; internal disks and USB sticks work the same
   way.
+- Large fragmented files on NTFS are read completely.
 - Folders, long names, Cyrillic names, MBR and GPT disks.
 - Browse, open, create, edit and delete files and folders.
 - Copy and move files between folders and drives; a folder or drive root as the destination keeps the
   original file name, and exFAT drives accept files larger than 4 GB.
-- A finished copy is already on the drive, so a flash drive can be unplugged as soon as the copy is done.
+- A finished copy is made safe to remove, so a flash drive can be unplugged as soon as the copy is done.
 - A full-screen text editor with saving, copy and paste, a movable cursor and an unsaved-changes
   warning.
 - A pager for long output and large files, scrolled with the mouse wheel.
 - Each program keeps its own current folder.
-- Locked BitLocker volumes are reported as locked instead of disappearing.
+- Locked BitLocker volumes are shown clearly as locked.
 - The real read speed of a drive can be measured.
 
 ## Work with local AI models
 
-- Models run on **MindLM**, the author's own inference engine written from scratch for this system:
-  GGUF v3, K-quants, AVX2 kernels with a faster 8-bit integer mode on modern processors, zero-copy
-  weights mapped into the process, no host OS underneath.
-- Runs single-file GGUF v3 models with a dense Qwen2 architecture and the gpt2/qwen2 tokenizer, using
-  F32/F16/BF16/Q4_0/Q5_0/Q8_0/Q4_K/Q6_K tensors. Tested with Qwen2.5-Coder-0.5B-Instruct Q4_K_M
-  (379 MiB), which answers at about 30-32 tokens per second on the tested desktop CPUs after about
-  0.3 s of prefill (19.8 on the Q505U laptop, 5.02 on the 2011 MacBook Pro), and
-  Qwen2.5-Coder-7B-Instruct Q4_K_M (4.68 GB / 4.36 GiB), at 3.4-3.9 tokens per second on the tested
-  desktop CPUs (2.18 on the Q505U, 0.37 on the MacBook Pro), one core.
-- MoE, SSM, hybrid and other architectures (for example `qwen4exp`), other tokenizer pre-tokenizers
-  (for example `qwen4`) and split GGUF files are not supported.
-- Inspect a model file: its name, size, structure and integrity, with progress while reading.
-- Chat with a local model loaded into memory. The system shows the real model name and supported
-  context, keeps the conversation as `You:`/`AI:` turns, and prints the answer word by word.
-- The conversation is remembered within the model context; `reset` starts a new one. Grouped-KV
-  attention with a compact 16-bit cache, vectorized AVX2/FMA kernels and fast softmax reduce KV-cache
-  memory on AVX2 processors; the effect on long-context speed is still under controlled measurement.
-- A repetition penalty is applied to discourage a small model from repeating the same sentence in
-  longer chats.
-- Answers are not cut at a fixed length; they continue until the model finishes or the context is
-  full.
-- While an answer is being written, only Esc is accepted: the first press stops it, the second ends
-  the chat with a short goodbye. Esc during loading cancels the load and releases the memory.
+- Models run on **MindLM**, my own inference engine written from scratch for this system: local files run offline with no host OS underneath.
+- Runs single-file GGUF models from the Qwen2.5-Coder, Llama 3.2, SmolLM2, Gemma 3, Mistral/Ministral, Qwen3, DeepSeek-R1-Distill and Phi 4 families. The README lists the tested models and exact file requirements.
+- Other model types, image input and split model files are not supported; incompatible files are rejected before loading.
+- Inspect a model file and check its structure and integrity, with progress while reading.
+- Chat with a local model loaded into memory. The system shows the real model name and supported context, keeps the conversation as `You:`/`AI:` turns, and prints the answer word by word.
+- The conversation is remembered within the model context; `reset` starts a new one. Longer conversations fit comfortably in memory.
+- Answers use the sampling settings recommended in each model's official documentation by default; `--temp F`, `--top-p F`, `--top-k N`, `--seed N`, `--repeat-penalty F` and `--repeat-last-n N` override them, and `--bench` forces deterministic greedy decoding for repeatable comparisons.
+- Answers are not cut at a fixed length; they continue until the model finishes or the context is full.
+- While an answer is being written, only Esc is accepted: the first press stops it, the second ends the chat with a short goodbye. Esc during loading cancels the load and releases the memory.
 - An optional speed line shows how many tokens per second the model produces and how much context is used; `-n N` stops an answer at N tokens and `--ids` prints the generated token ids.
 - `--log <file>` saves each chat turn's text, speed, context and token ids to a file on the boot drive for later comparison.
-- Long conversations can be scrolled with the mouse wheel, Ctrl+Up/Ctrl+Down or Page Up/Page Down; the last several hundred lines are kept.
-- A model that does not fit in memory is reported immediately, with the memory it needs and the
-  memory available.
-- A model with an unsupported architecture or tokenizer is rejected before its weights are loaded,
-  so an incompatible file is reported quickly.
-- The conversation uses as much context as the free memory allows, up to 2048 tokens, and the chat
-  shows the limit when it is lower than the model supports.
+- Long conversations can be scrolled with the mouse wheel, Ctrl+Up/Ctrl+Down or Page Up/Page Down.
+- A model that does not fit in memory is reported immediately, with the memory it needs and the memory available.
+- The conversation starts with a fast default context, shows the active context out of the model's supported context with a hint for increasing it, and `-c N` or `--ctx N` sets a larger or smaller size up to the model's limit and available memory.
+- Models with optional thinking, such as Qwen3, start with thinking off. The loaded model shows whether thinking is on and how to enable it, and `--think` turns thinking on for that chat. DeepSeek always thinks; the loaded model says so and it cannot be turned off. Other models report that thinking is not supported.
+- While a large model frees memory after the chat exits, the terminal shows an unloading message with elapsed time so the wait is visible.
 - Everything runs offline; model data never leaves the machine.
 
 ## Use the system
 
 - A live dashboard with the processor, memory, drives, USB state and recent events.
-- All available processor cores are started at boot and used by the scheduler.
+- The system uses all available processor cores.
 - A command line with help, unique command history and full-line editing: move with the arrow keys or
   Home/End, delete with Backspace/Delete and correct a typo in the middle of a line; each command is
   separated by a blank line and its output scrolls the transcript up.
-- Files can be copied, moved and deleted from the command line; copies stream in chunks with progress, and Esc cancels a copy and removes the partial file.
+- Select text with the mouse and press `Ctrl+C` to copy it in the shell, recovery console and pager;
+  `Ctrl+V` pastes a single-line command into the command line, so a command read from a file can be
+  reused without retyping.
+- Files can be copied, moved and deleted from the command line; copies show progress, and Esc cancels a copy and removes the partial file.
 - English and Ukrainian interface, with English and Ukrainian typing layouts switched independently.
 - Two terminal themes: `theme hud` for the official dark cyan look and `theme classic` for the flat original palette; the theme applies for the current session.
 - System information, uptime, language, keyboard layout, screen clearing, reboot and shutdown.
+- `chat --version`, the chat log header and `info`/`about` show the version of the running app and the build stamp; an app's version changes only when that app changes.
 - Also runs in QEMU, so it can be tried without a spare PC.
 - The `about` command shows the creator and accepted community contributors; ideas are welcome in Discord and credited on the [CREDITS.md](CREDITS.md) page.
 - Built-in programs live in the `APPS` folder as `.mxe` files and are found first by name from any folder.
@@ -83,10 +72,11 @@ small programs. It is not a replacement for Windows, macOS or Linux yet.
 ## Run programs safely
 
 - Programs run separately from the system core and cannot read or change its memory.
-- A program cannot run memory it has just written, and each launch is placed at a random address.
+- A program cannot run memory it has just written, and each launch is placed at a random address so programs do not share fixed locations.
 - Every program has its own number, memory and open files.
-- A program can give up system rights it no longer needs; restarting or powering off is checked
-  against a dedicated right.
+- A program starts with the same system rights as the shell, so run only trusted programs; it can
+  give up rights it no longer needs, and restarting or powering off is checked against a dedicated
+  right.
 - Each program's calculations stay separate when the system switches between programs.
 - Several programs can run at once and share processor time, so a program that never finishes cannot
   freeze the shell.
@@ -100,7 +90,7 @@ small programs. It is not a replacement for Windows, macOS or Linux yet.
 
 - Hold F11 during the boot animation to open a recovery console even if the normal shell cannot start.
 - The recovery console shows the live dashboard and pages long output.
-- Logs, USB state, memory, paging and processor information are available.
+- Logs, USB state, memory and processor information are available.
 - The latest system log can be saved to the boot disk with `savelog` from the shell or recovery console.
 - A deliberate fault can show that the system catches it and keeps running.
 - The file tools and the editor work in recovery too.

@@ -1,4 +1,5 @@
 use crate::quant::prepared::PreparedInput;
+use crate::quant::QuantError;
 use core::arch::x86_64::*;
 
 #[target_feature(enable = "avx2")]
@@ -30,9 +31,12 @@ unsafe fn store8(destination: *mut i8, value: __m256i) {
 }
 
 #[target_feature(enable = "avx2")]
-pub(crate) unsafe fn prepare_avx2(input: &[f32], prepared: &mut PreparedInput) {
+pub(crate) unsafe fn prepare_avx2(
+    input: &[f32],
+    prepared: &mut PreparedInput,
+) -> Result<(), QuantError> {
     let blocks = input.len() / 32;
-    prepared.reset_output(blocks);
+    prepared.reset_output(blocks)?;
     let sign_mask = _mm256_set1_ps(-0.0);
     let lower = _mm256_set1_ps(-127.0);
     let upper = _mm256_set1_ps(127.0);
@@ -88,6 +92,7 @@ pub(crate) unsafe fn prepare_avx2(input: &[f32], prepared: &mut PreparedInput) {
 
         let left = sum16(q0, q1);
         let right = sum16(q2, q3);
-        prepared.push_meta(scale, left, right);
+        prepared.push_meta(scale, left, right)?;
     }
+    Ok(())
 }

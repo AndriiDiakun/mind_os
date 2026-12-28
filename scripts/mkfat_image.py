@@ -245,7 +245,7 @@ def demo_files(config, extra=(), test_files: bool = True) -> list[tuple[str, byt
         "This English line verifies Latin rendering inside an LFN file.\n"
     ).encode("utf-8-sig")
     readme = "Вітаємо у файловій системі Mind OS!\nПряме читання секторів ATA PIO та FAT працює успішно.\n".encode("utf-8")
-    cfg = "OS=mind_os\nVERSION=1.0.1\nARCH=x86_64\nMODE=Ring3\nVFS=FAT32\n".encode("ascii")
+    cfg = "OS=mind_os\nVERSION=1.1.0\nARCH=x86_64\nMODE=Ring3\nVFS=FAT32\n".encode("ascii")
     files = [
         ("EFI/BOOT/BOOTX64.EFI", efi_bytes),
         ("README.TXT", readme),

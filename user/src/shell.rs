@@ -69,7 +69,7 @@ fn print_help(lang: Lang) {
     }
 }
 
-fn execute(line: &str, lang: &mut Lang) -> bool {
+fn execute(line: &str, lang: &mut Lang, app: &'static str, app_version: &'static str) -> bool {
     let (name, rest) = command::split_command(line);
     let Some(parsed) = Command::parse(name) else {
         if commands::launch(name) >= 0 {
@@ -110,8 +110,8 @@ fn execute(line: &str, lang: &mut Lang) -> bool {
         Command::Uptime => commands::uptime(*lang),
         Command::Lang => commands::lang(rest, lang),
         Command::Theme => system::theme_command(rest, *lang),
-        Command::Info => system::info(*lang),
-        Command::About => system::about(*lang),
+        Command::Info => system::info(*lang, app, app_version),
+        Command::About => system::about(*lang, app, app_version),
         Command::Keys => system::keys_command(rest, *lang),
         Command::Reboot => system::reboot_command(rest, *lang),
         Command::Shutdown => system::shutdown_command(rest, *lang),
@@ -123,7 +123,7 @@ fn execute(line: &str, lang: &mut Lang) -> bool {
     true
 }
 
-pub fn run(welcome: bool) -> ! {
+pub fn run(welcome: bool, app: &'static str, app_version: &'static str) -> ! {
     let mut lang = current_lang();
     if welcome {
         output::message(Style::Hint, Msg::ShellWelcome, lang);
@@ -142,7 +142,7 @@ pub fn run(welcome: bool) -> ! {
         let (name, _) = command::split_command(line);
         let clearing = Command::parse(name) == Some(Command::Clear);
         let mark = crate::heap::mark();
-        let alive = execute(line, &mut lang);
+        let alive = execute(line, &mut lang, app, app_version);
         crate::heap::reset(mark);
         if !alive {
             break;

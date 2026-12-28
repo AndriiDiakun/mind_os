@@ -240,7 +240,7 @@ mod tests {
     use alloc::vec;
     use alloc::vec::Vec;
 
-    const SUPPORTED: [TensorType; 8] = [
+    const SUPPORTED: [TensorType; 9] = [
         TensorType::F32,
         TensorType::F16,
         TensorType::Bf16,
@@ -248,14 +248,16 @@ mod tests {
         TensorType::Q5_0,
         TensorType::Q8_0,
         TensorType::Q4K,
+        TensorType::Q5K,
         TensorType::Q6K,
     ];
 
-    const VECTORIZED: [TensorType; 5] = [
+    const VECTORIZED: [TensorType; 6] = [
         TensorType::Q4_0,
         TensorType::Q5_0,
         TensorType::Q8_0,
         TensorType::Q4K,
+        TensorType::Q5K,
         TensorType::Q6K,
     ];
 
@@ -303,6 +305,10 @@ mod tests {
                 set_scale(&mut src, block, 0, 0x3C00);
             }
             TensorType::Q4K => {
+                set_scale(&mut src, block, 0, 0x3C00);
+                set_scale(&mut src, block, 2, 0x3800);
+            }
+            TensorType::Q5K => {
                 set_scale(&mut src, block, 0, 0x3C00);
                 set_scale(&mut src, block, 2, 0x3800);
             }

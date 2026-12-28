@@ -14,11 +14,29 @@ One file on a FAT32 stick — and a computer with no installed operating system 
 
 **MindLM** is the language-model engine I wrote from scratch for this system: `no_std`, not a port of llama.cpp and no host OS underneath. It reads a GGUF file through Mind OS's own filesystems, maps the weights into a Ring 3 process with zero copies, and generates tokens with AVX2/FMA and integer 8-bit kernels while the kernel stays out of the picture.
 
-**Status:** v1.0.1 — a self-contained x86_64 OS: SMP, Ring 3 processes with capability-based rights, FAT16/32 and exFAT write with read-only NTFS, ATA/AHCI/NVMe, own USB stack with hot-plug, and local GGUF inference with MindLM. **DOI (archived 1.0.0 release):** [10.5281/zenodo.25349304](https://doi.org/10.5281/zenodo.25349304) (all versions: [10.5281/zenodo.25349303](https://doi.org/10.5281/zenodo.25349303)).
+**Status:** v1.1.0 — a self-contained x86_64 OS: SMP, Ring 3 processes with capability-based rights, FAT16/32 and exFAT write with read-only NTFS, ATA/AHCI/NVMe, own USB stack with hot-plug, and local GGUF inference with MindLM. **DOI (archived 1.0.0 release):** [10.5281/zenodo.25349304](https://doi.org/10.5281/zenodo.25349304) (all versions: [10.5281/zenodo.25349303](https://doi.org/10.5281/zenodo.25349303)).
 
-**Runs on:** any 64-bit x86 PC or Intel Mac with UEFI — one stick, no installer and no disk, ~10 MiB of RAM for the kernel and framebuffer (a model needs its own file size in RAM on top).
+**Targets:** 64-bit x86 PCs and Intel Macs with UEFI and a GOP-capable graphics device; tested on the machines listed below. One stick, no installer and no disk, ~10 MiB of RAM for the kernel and framebuffer (a model needs its own file size plus KV cache and buffers on top).
 
 > Українською: [README.uk.md](README.uk.md)
+
+## Models MindLM runs today
+
+MindLM runs nine tested local models across eight model families, on one CPU core and completely offline:
+
+| Model | Architecture | File | One-core check on Core i5 |
+|---|---|---|---|
+| [Qwen2.5-Coder 0.5B Instruct](https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF) Q4_K_M | Qwen2 (`qwen2`) | 379 MiB | about 31 tokens/s |
+| [Qwen2.5-Coder 7B Instruct](https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF) Q4_K_M | Qwen2 (`qwen2`) | 4.68 GB | 3.44 tokens/s on i5-11400F |
+| [Llama 3.2 1B Instruct](https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF) Q4_K_M | Llama (`llama`) | 807.7 MB | 17.2-18.1 tokens/s |
+| [SmolLM2 1.7B Instruct](https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B-Instruct) Q4_K_M | Llama + ChatML (`llama` + `smollm`) | 1.06 GB | 13.2-13.3 tokens/s |
+| [Gemma 3 4B Instruct](https://huggingface.co/google/gemma-3-4b-it) Q4_K_M | Gemma 3 text (`gemma3`) | 3.34 GB | 5.4-5.9 tokens/s |
+| [Ministral 8B Instruct](https://huggingface.co/mistralai/Ministral-8B-Instruct-2410) Q4_K_M | Mistral/Ministral (`llama` + `tekken`) | 4.9 GB | 3.2-3.3 tokens/s |
+| [Qwen3 4B](https://huggingface.co/Qwen/Qwen3-4B-GGUF) Q4_K_M | Qwen3 (`qwen3`) | 2.5 GB | 4.1 tokens/s with thinking (live check) |
+| [DeepSeek-R1-Distill-Qwen-7B](https://huggingface.co/deepseek-ai/DeepSeek-R1-Distill-Qwen-7B) Q4_K_M | Qwen2 + DeepSeek chat (`qwen2` + `deepseek-r1-qwen`) | 4.68 GB | 2.7-3.4 tokens/s (live check) |
+| [Phi 4](https://huggingface.co/microsoft/phi-4) Q4_K_M | Phi 4 (`phi3`) | 9.05 GB | 1.7 tokens/s (16384 context) |
+
+All are single-file GGUF v3 models. Supported tensor types are F32, F16, BF16, Q4_0, Q5_0, Q8_0, Q4_K, Q5_K and Q6_K; MoE, SSM, hybrid and split files are rejected before loading. These are separate live or host checks on the tested machines, not a five-run comparison matrix; details and limits are in the Supported models section below and in [docs/MEASUREMENTS.md](docs/MEASUREMENTS.md).
 
 ---
 
@@ -27,10 +45,10 @@ One file on a FAT32 stick — and a computer with no installed operating system 
 *QEMU/OVMF, 1280×800 — the real boot screen, not a mockup.*
 
 <p align="center">
-  <img src="docs/screenshots/bare-metal-three-machines.jpg" width="100%" alt="Three real machines running Mind OS: a Core i5-11400 desktop, a MacBook Pro Late 2011 and an ASUS laptop at the boot screen">
+  <img src="docs/screenshots/bare-metal-three-machines.jpg" width="100%" alt="Three real machines running Mind OS: a Core i5-11400F desktop, a MacBook Pro Late 2011 and an ASUS laptop at the boot screen">
 </p>
 
-*Mind OS 0.1.0 on three real machines: a Core i5-11400 desktop, a MacBook Pro Late 2011 on a Core i7-2760QM and an ASUS laptop at the boot screen, as proof that the system boots on real hardware. No QEMU here. [Development videos →](https://www.youtube.com/playlist?list=PLUFBlmCNsGoo)*
+*Mind OS 0.1.0 on three real machines: a Core i5-11400F desktop, a MacBook Pro Late 2011 on a Core i7-2760QM and an ASUS laptop at the boot screen, as proof that the system boots on real hardware. No QEMU here. [Development videos →](https://www.youtube.com/playlist?list=PLUFBlmCNsGoo)*
 
 ## What you can do with it today
 
@@ -71,7 +89,8 @@ Mind OS is not a full OS yet, but it already does real work on real hardware —
   and opens a small chat: questions and answers appear as indented `You:`/`AI:` turns, and the
   answer streams directly in the transcript while it is generated. The model runs on **MindLM**,
   the inference engine I wrote from scratch for this OS; the tested Qwen2.5-Coder-0.5B is 379 MiB, and
-  one core of the tested i5 desktop answers at about 31 tokens/s with ~0.3 s of prefill. The `.gguf` extension
+  one core of the tested i5 desktop answers at about 31 tokens/s with ~0.3 s of prefill; the tested
+  Llama 3.2 1B Instruct Q4_K_M is 807.7 MB and answers at 17.2–18.1 tokens/s on the same desktop. The `.gguf` extension
   can be omitted; inference runs in Ring 3, never in the kernel. While an answer is generated
   only Esc is accepted: the first Esc stops it, the second ends the chat with a short goodbye;
   Esc during loading cancels the load and frees the memory; `chat qwen -v` adds a muted
@@ -153,15 +172,17 @@ A normal boot lands in a Ring 3 shell with the `mind>` prompt, and every
 processor core is started and shares the user processes. Every
 program runs as its own process with a separate address space, file table, id, working directory and
 floating-point state, and the timer shares the core between them. A program starts with the same
-system rights as its parent and can permanently give up the rights it no longer needs; restarting or
+system rights as its parent and can permanently give up the rights it no longer needs, so run only
+trusted programs: until it drops them, it can read and write the same files as the shell; restarting or
 powering off the machine is checked against a dedicated right before the action. It runs a small ELF64 (PIE) program or the
-built-in interpreter with W^X page permissions, ASLR, relative relocations and a validated syscall
+built-in interpreter with W^X page permissions, ASLR (24-bit image placement), relative relocations and a validated syscall
 ABI for memory and file I/O
 (with SMEP/SMAP when the CPU supports them); the `mind>` interpreter launches ELF programs with
 `run <file>` (the `.mxe` extension may be omitted, and `.elf` files still load when named) and waits
 for the result, so a crashed program or a non-zero exit
-keeps the prompt, and provides `ls`, `cd`, `pwd`, `cat`, `write`, `edit`, `mkdir`, `rm`,
-`echo`, `info`, `about`, `keys`, `lang`, `theme`, `reboot`, `clear` and `exit`, shares
+keeps the prompt, and provides `help`, `ls`, `cd`, `pwd`, `cat`, `write`, `edit`, `cp`, `mv`, `rm`,
+`mkdir`, `rmdir`, `echo`, `run`, `drives`, `drive`, `mem`, `cpu`, `uptime`, `info`, `about`, `keys`,
+`lang`, `theme`, `reboot`, `shutdown`, `clear`, `savelog`, `gguf`, `model`, `chat` and `exit`, shares
 the kernel's message catalogue, command table, column layout and colour styles, so `ls`, `uptime`,
 `help` and error texts read the same in both environments; `exit` returns to a fresh shell and a
 crashing Ring 3 program is terminated with a recorded fault instead of panicking the kernel. The
@@ -183,13 +204,15 @@ workspace and vendored here so the build stays offline) with a single dependency
 
 What it already does:
 
-- reads GGUF v3 files — metadata, tensor table, byte-level BPE tokenizer with its pre-tokenizer,
-  F32/F16/BF16/Q4_0/Q5_0/Q8_0/Q4_K/Q6_K tensors — through Mind OS's own FAT/exFAT/NTFS/USB stack;
+- reads GGUF v3 files — metadata, tensor table, byte-level BPE and SentencePiece tokenizers,
+  F32/F16/BF16/Q4_0/Q5_0/Q8_0/Q4_K/Q5_K/Q6_K tensors — through Mind OS's own FAT/exFAT/NTFS/USB stack;
 - maps the model into a Ring 3 process and borrows the tensor bytes from that mapping, so no
   separate weight copy is allocated; memory use is the mapped file plus KV cache and runtime buffers;
 - runs the forward pass with AVX2/FMA kernels, including 8-bit integer kernels on modern CPUs for
   faster answers, an `sse4.1` tier for older CPUs and a scalar fallback, keeps a compact 16-bit KV
-  cache sized from the free memory and samples with a repetition penalty;
+  cache starting at 2048 tokens for fast loading (auto-fitted lower when memory is short, with
+  `-c N` to raise it up to the model's supported context and available memory) and samples with a
+  repetition penalty;
 - keeps inference in a normal user process: the kernel never reads model weights and model data is
   never executed.
 
@@ -203,12 +226,25 @@ Measured on my own machines, one core, the same model every time —
 
 | Machine | Prefill | Generation |
 |---|---|---|
-| MSI B560M-A Pro, Core i5-11400 | 0.33 s | 31.1 tokens/s |
+| MSI B560M-A Pro, Core i5-11400F | 0.33 s | 31.1 tokens/s |
 | ASUS Prime B450M-A II, Ryzen 5 5500 | 0.30 s | 31.7 tokens/s |
 | ASUS Q505U, Core i5-8250U | 0.52 s | 19.8 tokens/s |
 
-The table is the current Mind OS 1.0.1 series (2026-12-23); the 0.1.32 pre-release campaign and
-earlier battery-disconnected MacBook runs are kept as historical data in
+The table is the Mind OS 1.0.1 measurement series (2026-12-22/23). MindLM 1.1.0 adds new model
+families, tokenizers, sampling profiles and input hardening; these numbers are reported from the
+1.0.1 campaign, not re-measured on 1.1.0. A 1.1.0 control on the i5-11400F is recorded in
+[`docs/MEASUREMENTS.md`](docs/MEASUREMENTS.md): against the 1.0.1 campaign host binary in the same
+session, the 1.1.0 Windows host is 1.4%/4.4%/1.2% slower on 0.5B int8/float and 7B int8 (and
+4.3%/6.0%/4.8% below the separate-session 1.0.1 campaign host means), 0.5B token ids match, while
+7B produces 128 tokens with a different greedy sequence from the 1.0.1 campaign. A fresh Linux 1.1.0
+host build on the same machine ran 0.5B/7B at 32.86/23.08/3.55/1.39 tokens/s for 0.5B int8/float and
+7B int8/float (five measured runs each, ids matching the Windows 1.1.0 control), within 1% of the
+separate-session 1.0.1 Linux host means. On bare-metal Mind OS, 0.5B and 7B run at 31.62 and 3.48
+tokens/s (five measured runs each), with token ids matching the 1.1.0 host for the same prompt. The
+bare-metal control used a lowercase `rust` prompt rather than the campaign `Rust`, so it is a
+cross-check, not a replacement campaign.
+Earlier battery-disconnected MacBook runs and pilot observations are
+kept as historical data in
 [`docs/MEASUREMENTS.md`](docs/MEASUREMENTS.md). The 1.0.0 release added the faster 5-bit kernel for
 0.5B and grouped-KV attention with a 16-bit cache, vectorized AVX2/FMA kernels and fast softmax;
 the 16-bit cache uses less KV memory on AVX2 processors, while the long-context speed effect is
@@ -218,11 +254,11 @@ limitations are in [`docs/MEASUREMENTS.md`](docs/MEASUREMENTS.md); raw machine l
 in the repository.
 
 With the same engine on Windows the host is faster on the Q505U laptop (22.40/2.36 vs 19.78/2.18
-tokens/s on 0.5B/7B), mixed on the i5-11400 (31.20/3.35 vs 31.13/3.44; the Linux host leads at
+tokens/s on 0.5B/7B), mixed on the i5-11400F (31.20/3.35 vs 31.13/3.44; the Linux host leads at
 32.80/3.52), and slower on the Ryzen 5 5500 (30.17/3.52 vs 31.70/3.86; the Linux host gives
-29.86/3.38). Against llama.cpp through Ollama on the same i5-11400 and one thread, Mind OS reaches
-96.4% on 0.5B against Windows Ollama (31.13 vs 32.28 tokens/s) and 78.0% on 7B (3.44 vs 4.41);
-against Linux Ollama it reaches 83.9%/78.6%. On Q505U Mind OS reaches 88.8%/74.4% of Windows
+29.86/3.38). Against llama.cpp through Ollama on the same i5-11400F and one thread, Mind OS reaches
+96.4% on 0.5B against Windows Ollama (31.13 vs 32.29 tokens/s) and 78.0% on 7B (3.44 vs 4.41);
+against Linux Ollama it reaches 83.9%/78.7%. On Q505U Mind OS reaches 88.8%/74.4% of Windows
 Ollama and 99.0%/93.6% of Linux Ollama; on Ryzen it reaches 102.8%/98.0% of Windows Ollama and
 95.5%/103.2% of Linux Ollama. On the MacBook Pro Late 2011, Mind OS reaches 5.02 tokens/s on 0.5B
 and 0.37 on 7B on the SSE4.1/float path. The protocol, raw runs and limits are in
@@ -236,7 +272,7 @@ lives inside the OS — with its own memory, filesystem and scheduler — is wha
 
 *Mind OS 1.0.0 on a physical desktop, one single-core run: `chat qwen.gguf -v -n 128` generated 128
 tokens in 4.14 s at 30.9 tokens/s. This is one illustrative 1.0.0 run; the five-run Mind OS 1.0.1
-mean on the i5-11400 is 31.13 tokens/s in the table above. Multicore inference is planned for the
+mean on the i5-11400F is 31.13 tokens/s in the table above. Multicore inference is planned for the
 next release.*
 
 ## Supported models
@@ -245,15 +281,15 @@ MindLM runs single-file GGUF v3 models with these requirements:
 
 | Item | Supported |
 |---|---|
-| Architecture | dense Qwen2 (`general.architecture = qwen2`) |
-| Tokenizer | `tokenizer.ggml.model = gpt2`, `tokenizer.ggml.pre = qwen2` |
-| Tensor types | F32, F16, BF16, Q4_0, Q5_0, Q8_0, Q4_K, Q6_K |
+| Architecture | dense Qwen2 (`general.architecture = qwen2`), dense Qwen3 (`general.architecture = qwen3`), dense Llama (`general.architecture = llama`), dense Gemma 3 text (`general.architecture = gemma3`), dense Phi-4 (`general.architecture = phi3`) and dense Mistral/Ministral (`general.architecture = llama`) |
+| Tokenizer | `tokenizer.ggml.model = gpt2` with `tokenizer.ggml.pre = qwen2`, `deepseek-r1-qwen`, `llama-bpe`, `dbrx`, `smollm` or `tekken`, and `tokenizer.ggml.model = llama` with `tokenizer.ggml.pre = default` |
+| Tensor types | F32, F16, BF16, Q4_0, Q5_0, Q8_0, Q4_K, Q5_K, Q6_K |
 | Container | one GGUF v3 file; split models are not supported |
 
-Tested models: [Qwen2.5-Coder-0.5B-Instruct Q4_K_M](https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF) (379 MiB) and [Qwen2.5-Coder-7B-Instruct Q4_K_M](https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF) (4.68 GB / 4.36 GiB). The `gguf` and `gguf <file> scan` commands inspect any valid GGUF file, while `model` and `chat` require the supported architecture, tokenizer and tensor types.
+Tested models: [Qwen2.5-Coder-0.5B-Instruct Q4_K_M](https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF) (379 MiB), [Qwen2.5-Coder-7B-Instruct Q4_K_M](https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF) (4.68 GB / 4.36 GiB), [Llama 3.2 1B Instruct Q4_K_M](https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF) (807.7 MB, tested on the Core i5-11400F at 17.2–18.1 tokens/s), [SmolLM2 1.7B Instruct Q4_K_M](https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B-Instruct) (1.06 GB, 13.2-13.3 tokens/s on the Core i5-11400F in live Mind OS checks), [Gemma 3 4B Instruct](https://huggingface.co/google/gemma-3-4b-it) Q4_K_M (3.34 GB, 5.4–5.9 tokens/s on the Core i5-11400F in live Mind OS checks), [Ministral 8B Instruct](https://huggingface.co/mistralai/Ministral-8B-Instruct-2410) Q4_K_M (4.9 GB, 3.2–3.3 tokens/s on the Core i5-11400F in live Mind OS checks) [Qwen3 4B](https://huggingface.co/Qwen/Qwen3-4B-GGUF) Q4_K_M (2.5 GB, 4.1 tokens/s with thinking on the Core i5-11400F in a live Mind OS check, which `--think` enables), [DeepSeek-R1-Distill-Qwen-7B Q4_K_M](https://huggingface.co/deepseek-ai/DeepSeek-R1-Distill-Qwen-7B) (4.68 GB, 2.7-3.4 tokens/s on the tested Core i5-11400F in live Mind OS checks with a thinking block and answer `4`) and [Phi 4](https://huggingface.co/microsoft/phi-4) Q4_K_M (9.05 GB, 1.7 tokens/s on the Core i5-11400F in a live Mind OS check with 16384-token context). The `gguf` and `gguf <file> scan` commands inspect any valid GGUF file, while `model` and `chat` require the supported architecture, tokenizer and tensor types.
 
-Not supported: MoE, SSM, hybrid or other architectures (for example `qwen4exp`), other tokenizer
-pre-tokenizers (for example `qwen4`), and split GGUF files. Such files are rejected before their
+Not supported: MoE, SSM, hybrid or other architectures (only dense Qwen2, dense Qwen3, dense Llama, dense Gemma 3 text, dense Phi-4 and dense Mistral/Ministral are supported; for example `qwen4exp`), other tokenizer
+models or pre-tokenizers (for example `qwen4`, Llama tokenizers other than `llama-bpe` and `smollm`, Gemma tokenizers other than `llama/default`, or Mistral tokenizers other than `tekken`), multimodal image input, and split GGUF files. Such files are rejected before their
 weights are loaded.
 
 ## Why Mind OS is written in Rust
@@ -292,8 +328,8 @@ makes risky parts of the code explicit and controlled.
 To **run** the system you only need a USB stick and a PC. Any FAT32 stick will do; installing Rust,
 Python or QEMU is not required. Mind OS has no network stack and makes no network connections;
 everything runs offline. The ready-made USB image on the Releases page currently belongs to the
-archived 1.0.0 release; the 1.0.1 source and measurements are in the repository and will be
-archived with the next release.
+archived 1.0.0 release; the current 1.1.0 source and the 1.0.1 campaign measurements are in the
+repository and will be archived with the next release.
 
 1. Download `mindos_usb.img` and `SHA256SUMS.txt` from the [Releases](../../releases) page and
    verify the image checksum.
@@ -406,9 +442,9 @@ stage — and that is exactly where the project needs help.
 | Platform | Verified |
 |---|---|
 | QEMU/OVMF | ✅ primary bench: disks, FAT, USB, UI |
-| ASUS Q505U (laptop) | ✅ boot, xHCI, USB stick, USB keyboard and mouse, I2C HID touchpad, NVMe; runs the Qwen2.5-Coder-0.5B chat at ~19.8 tokens/s and 7B at ~2.2 tokens/s, and verifies the 379 MiB model with CRC-32 |
+| ASUS Q505U (laptop) | ✅ boot, xHCI, USB stick, USB keyboard and mouse, I2C HID touchpad, NVMe; runs the Qwen2.5-Coder-0.5B chat at ~19.8 tokens/s and 7B at ~2.2 tokens/s |
 | MacBook Pro Late 2011, Core i7-2760QM | ✅ boot, graphics, log, built-in keyboard and trackpad; shell, Ring 3 programs, editor and file creation work; runs the Qwen2.5-Coder-0.5B chat at ~5.0 tokens/s and 7B at ~0.37 tokens/s on the SSE4.1/float path (Linux host ~6.0 and ~0.45 tokens/s) |
-| MSI B560M-A Pro, Core i5-11400 | ✅ boot, keyboard, mouse, `chat` inference at ~31 tokens/s on 0.5B and ~3.4 tokens/s on 7B |
+| MSI B560M-A Pro, Core i5-11400F | ✅ boot, keyboard, mouse, `chat` inference at ~31 tokens/s on 0.5B, ~3.4 tokens/s on 7B and ~17–18 tokens/s on Llama 3.2 1B from NTFS |
 | ASUS Prime B450M-A II, Ryzen 5 5500 | ✅ boot, keyboard, mouse, USB stick, `chat` inference at ~31.7 tokens/s on 0.5B and ~3.9 tokens/s on 7B, log written to disk |
 
 On the MacBook there is no PS/2 controller at all, so input goes entirely through the USB stack.
@@ -491,15 +527,31 @@ EHCI, xHCI) share one state and one keymap, so any compliant keyboard behaves th
   stops it, the second ends the chat with a short goodbye. `chat qwen -v` adds a muted
   tokens-per-second line under each answer; `-n N` stops the answer at N new tokens and `--ids`
   (or `-i`) prints the generated token ids on a separate `ids` line. `--log <file>` (or `-l <file>`)
-  saves each turn's text, speed, context and token ids to a file on the boot drive.
+  saves each turn's text, speed, context and token ids to a file on the boot drive; the log header
+  records the chat version and build stamp, and `chat --version` prints them. By default `chat`
+  samples with the settings recommended in each model's official documentation (temperature,
+  top-p, top-k); `--temp F`, `--top-p F`, `--top-k N`, `--seed N`, `--repeat-penalty F` and
+  `--repeat-last-n N` override them, and `--bench` forces deterministic greedy decoding with seed 42
+  and no repetition penalty for reproducible comparisons. Models with optional thinking, such as Qwen3, start with thinking off;
+  the loaded model shows whether thinking is on and how to enable it, and `--think` turns it on for
+  that chat. DeepSeek always thinks and the loaded model says so; it has no off switch. Other
+  models report that thinking is not supported.
 - The parser and the shared `mindlm-core` crate are `no_std` and vendored under `vendor/`.
   The engine is MindLM, written from scratch for this OS — see the MindLM section above.
   Inference runs only in Ring 3; the kernel never reads model weights.
 - A model is mapped read-only with 2 MiB pages above 2 MiB and its tensors are borrowed from that
   mapping, so loading copies no weights; `chat` refuses a model that cannot fit in RAM before
-  reading it, and the conversation length is derived from the memory that is actually free.
-- Tested models: Qwen2.5-Coder-0.5B-Instruct Q4_K_M (379 MiB) and Qwen2.5-Coder-7B-Instruct
-  Q4_K_M (4.68 GB / 4.36 GiB). Reports about other compatible GGUF models are welcome.
+  reading it, starts with a fast 2048-token context with a hint for increasing it, and `-c N` sets
+  a larger or smaller context up to the model's limit and available memory.
+- Tested models: Qwen2.5-Coder-0.5B-Instruct Q4_K_M (379 MiB), Qwen2.5-Coder-7B-Instruct
+  Q4_K_M (4.68 GB / 4.36 GiB), Llama 3.2 1B Instruct Q4_K_M (807.7 MB, on the Core i5-11400F),
+  SmolLM2 1.7B Instruct Q4_K_M (1.06 GB, 13.2-13.3 tokens/s on the Core i5-11400F in live Mind OS checks),
+  Gemma 3 4B Instruct Q4_K_M (3.34 GB, at 5.4-5.9 tokens/s on the Core i5-11400F in live Mind OS checks),
+  Ministral 8B Instruct Q4_K_M (4.9 GB, at 3.2-3.3 tokens/s on the Core i5-11400F in live Mind OS checks)
+  Qwen3 4B Q4_K_M (2.5 GB, 4.1 tokens/s with thinking on the Core i5-11400F in a live Mind OS check),
+  DeepSeek-R1-Distill-Qwen-7B Q4_K_M (4.68 GB, 2.7-3.4 tokens/s in live Mind OS checks on the tested Core i5-11400F)
+  and Phi 4 Q4_K_M (9.05 GB, 1.7 tokens/s on the Core i5-11400F in a live Mind OS check with 16384-token context).
+  Reports about other compatible GGUF models are welcome.
 
 ### USB
 
@@ -531,9 +583,10 @@ EHCI, xHCI) share one state and one keymap, so any compliant keyboard behaves th
 - Normal boot opens the Ring 3 shell with the `mind>` prompt: command history, a cursor you can place
   by mouse click or move with `Left`/`Right`/`Home`/`End`/`Delete`, PS/2 and USB keyboards as equal
   input sources, and a blank line between command output and the next prompt.
-- User shell commands: `help`, `ls`/`dir`, `cd`, `pwd`, `cat`/`read`, `write`, `rm`/`del`, `mkdir`,
-  `rmdir`/`rd`, `echo`, `drives`/`disks`, `drive`/`disk`, `mem`, `cpu`, `uptime`, `info`, `about`,
-  `keys`, `lang`, `theme [hud|classic]`, `reboot [recovery]`, `shutdown`, `clear`, `exit`/`quit`.
+- User shell commands: `help`, `ls`/`dir`, `cd`, `pwd`, `cat`/`read`, `write`, `edit`, `cp`/`copy`,
+  `mv`/`move`, `rm`/`del`, `mkdir`, `rmdir`/`rd`, `echo`, `run`, `drives`/`disks`, `drive`/`disk`,
+  `mem`, `cpu`, `uptime`, `info`, `about`, `keys`, `lang`, `theme [hud|classic]`,
+  `reboot [recovery]`, `shutdown`, `clear`, `savelog`, `gguf`, `model`, `chat`, `exit`/`quit`.
   `write <file> [text]` writes one line, paths can be nested, `drives` lists every disk and partition,
   and `drive B 4` mounts one explicitly.
 - Recovery console (`mind_kernel>`): hold **F11** during the boot animation or run
@@ -561,10 +614,11 @@ EHCI, xHCI) share one state and one keymap, so any compliant keyboard behaves th
   (`SPACE`/`ENTER` - next page, `Esc`/`Q` - quit), and the same pager serves `cat`/`read` in both
   the recovery console and the Ring 3 shell. The mouse wheel scrolls back and forward through
   loaded pages and loads the next page at the bottom.
-- In the recovery console, `Ctrl+C` copies the mouse selection, otherwise the whole output of the
-  last command; inside the pager it copies the entire buffer, not just the visible page. `Ctrl+V`
-  pastes into the editor or inserts a single-line command; multi-line text shows a hint to use the
-  editor.
+- `Ctrl+C` copies the mouse selection in the shell and recovery console, or the last command output
+  in the recovery console; in the pager it copies the mouse selection or the whole text buffer.
+  `Ctrl+V` pastes a single-line command into the shell or recovery console, and the editor pastes
+  multi-line text. A command wrapped on screen is copied as one line, while multi-line text in the
+  command line shows a hint to use the editor.
 - Bilingual interface (Ukrainian / English) switchable at runtime; all UI labels, commands and
   dashboard events follow `lang`. Raw `usb`/`log` dumps and the boot screen stay in English.
 - Caps Lock, Num Lock and Scroll Lock state, mirrored to the keyboard LEDs over PS/2 (`0xED`) and
@@ -622,7 +676,7 @@ with the contribution in [CREDITS.md](CREDITS.md) and in the `about` command.
 - [docs/PAPER.md](docs/PAPER.md) — the technical report: design and single-core evaluation of the integrated LLM inference engine.
 - [docs/MEASUREMENTS.md](docs/MEASUREMENTS.md) — measurement protocol, raw results, machines and limits.
 - [docs/REPRODUCE.md](docs/REPRODUCE.md) — how to build, run and reproduce every published number.
-- [docs/concepts/](docs/concepts/) — UI studies marked as concepts.
+- [UI concepts](docs/concepts/README.md): design studies for the System UI, marked as concepts.
 - [NOTICE](NOTICE), [LICENSES.md](LICENSES.md), [CITATION.cff](CITATION.cff) — attribution, image
   licences and citation metadata.
 
@@ -682,17 +736,21 @@ as GPLv3 §5(d) asks for interactive programs.
 
 ### Names and marks
 
-The GPL covers the code, not the identity of the project. The name **Mind OS**,
-the logo and the UI concepts in [`docs/concepts/`](docs/concepts/) are not part
-of the licence and stay with the author. A fork is welcome under the GPL, but it
-may not present itself as this project or carry this name.
+The GPL covers the code, not the identity of the project. The name **Mind OS**
+and the logo stay with the author and are not licensed for reuse as project
+identity. A fork is welcome under the GPL, but it may not present itself as this
+project or carry this name. The UI concept images in
+[`docs/concepts/`](docs/concepts/) are licensed under CC BY 4.0 (see
+[LICENSES.md](LICENSES.md)); that licence covers the images, not the project
+name or logo.
 
 ### Third-party components and images
 
 The kernel links `uefi*` (MPL-2.0), `x86_64`, `bit_field`,
 `embedded-graphics`, `log`, `bitflags` (MIT OR Apache-2.0) and `u8g2-fonts`
-(MIT OR Apache-2.0; its fonts come from u8g2 under the BSD licence). Details are
-in [NOTICE](NOTICE). All of these are compatible with GPLv3.
+(MIT OR Apache-2.0; its fonts come from u8g2 under the BSD licence). MindLM links
+`libm` (MIT) into its Ring 3 program. Details are in [NOTICE](NOTICE). All of
+these are compatible with GPLv3.
 
 The screenshots in [`docs/screenshots/`](docs/screenshots/) and the UI concepts in
 [`docs/concepts/`](docs/concepts/) are licensed under **CC BY 4.0**, not the GPL:

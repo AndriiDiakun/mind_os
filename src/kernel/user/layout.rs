@@ -1,9 +1,13 @@
 use crate::kernel::memory::paging::layout::{PAGE_SIZE, USER_SPACE_BYTES, USER_VA_BASE};
 
 pub const IMAGE_BASE: u64 = USER_VA_BASE;
-pub const IMAGE_LIMIT: u64 = USER_VA_BASE + 0x2000_0000;
-pub const ASLR_ALIGN: u64 = 2 * 1024 * 1024;
-pub const ASLR_SLOTS: u64 = 64;
+pub const IMAGE_LIMIT: u64 = USER_VA_BASE + 0x10_0000_0000;
+pub const ASLR_ALIGN: u64 = PAGE_SIZE;
+pub const ASLR_SLOTS: u64 = (IMAGE_LIMIT - IMAGE_BASE) / ASLR_ALIGN;
+
+const _: () = assert!(ASLR_ALIGN == PAGE_SIZE);
+const _: () = assert!(ASLR_SLOTS == 16_777_216);
+const _: () = assert!(IMAGE_BASE % ASLR_ALIGN == 0);
 
 pub const HEAP_BASE: u64 = IMAGE_LIMIT;
 pub const HEAP_LIMIT: u64 = HEAP_BASE + super::config::HEAP_MAX_BYTES;

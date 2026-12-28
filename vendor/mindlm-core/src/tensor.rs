@@ -114,8 +114,11 @@ impl<'a> Tensor<'a> {
         self.dims[0] as usize
     }
 
-    pub fn rows(&self) -> usize {
-        self.dims[1..].iter().product::<u64>() as usize
+    pub fn rows(&self) -> Option<usize> {
+        self.dims[1..].iter().try_fold(1usize, |total, &dim| {
+            let dim = usize::try_from(dim).ok()?;
+            total.checked_mul(dim)
+        })
     }
 
     pub fn row_bytes(&self) -> usize {
@@ -124,7 +127,9 @@ impl<'a> Tensor<'a> {
     }
 
     pub fn elements(&self) -> usize {
-        self.row_len() * self.rows()
+        self.rows()
+            .and_then(|rows| self.row_len().checked_mul(rows))
+            .unwrap_or(0)
     }
 
     pub fn bytes(&self) -> &[u8] {
@@ -132,18 +137,19 @@ impl<'a> Tensor<'a> {
     }
 
     pub fn row(&self, index: usize) -> Option<&[u8]> {
-        if index >= self.rows() {
+        if index >= self.rows()? {
             return None;
         }
         let row_bytes = self.row_bytes();
-        let start = index * row_bytes;
-        Some(&self.data[start..start + row_bytes])
+        let start = index.checked_mul(row_bytes)?;
+        let end = start.checked_add(row_bytes)?;
+        self.data.get(start..end)
     }
 
     pub fn dot_row(&self, index: usize, input: &[f32]) -> Result<f32, TensorError> {
         let row = self.row(index).ok_or(TensorError::RowOutOfRange {
             index,
-            rows: self.rows(),
+            rows: self.rows().unwrap_or(0),
         })?;
         Ok(quant::dot(self.kind, row, input)?)
     }
@@ -190,16 +196,67 @@ impl<'a> Tensor<'a> {
         )?)
     }
 
-    pub(crate) fn dot_rows_batch_prepared(
+    fn row_range(&self, start_row: usize, rows: usize) -> Result<&[u8], TensorError> {
+        let row_count = self
+            .rows()
+            .ok_or_else(|| TensorError::Layout(self.name.clone()))?;
+        let Some(end_row) = start_row.checked_add(rows) else {
+            return Err(TensorError::RowOutOfRange {
+                index: start_row,
+                rows: row_count,
+            });
+        };
+        if end_row > row_count {
+            return Err(TensorError::RowOutOfRange {
+                index: start_row,
+                rows: row_count,
+            });
+        }
+        let row_bytes = self.row_bytes();
+        let start = start_row
+            .checked_mul(row_bytes)
+            .ok_or_else(|| TensorError::Layout(self.name.clone()))?;
+        let end = end_row
+            .checked_mul(row_bytes)
+            .ok_or_else(|| TensorError::Layout(self.name.clone()))?;
+        self.data
+            .get(start..end)
+            .ok_or_else(|| TensorError::Layout(self.name.clone()))
+    }
+
+    pub(crate) fn dot_rows_prepared_range(
+        &self,
+        input: &[f32],
+        prepared: &PreparedInput,
+        start_row: usize,
+        out: &mut [f32],
+    ) -> Result<(), TensorError> {
+        let data = self.row_range(start_row, out.len())?;
+        Ok(quant::dot_rows_prepared(
+            self.kind,
+            data,
+            self.row_bytes(),
+            input,
+            prepared,
+            out,
+        )?)
+    }
+
+    pub(crate) fn dot_rows_batch_prepared_range(
         &self,
         inputs: &[f32],
         prepared: &[PreparedInput],
         tokens: usize,
+        start_row: usize,
         out: &mut [f32],
     ) -> Result<(), TensorError> {
+        if tokens == 0 || !out.len().is_multiple_of(tokens) {
+            return Err(TensorError::Layout(self.name.clone()));
+        }
+        let data = self.row_range(start_row, out.len() / tokens)?;
         Ok(quant::dot_rows_batch_prepared(
             self.kind,
-            &self.data,
+            data,
             self.row_bytes(),
             inputs,
             prepared,
@@ -215,7 +272,7 @@ impl<'a> Tensor<'a> {
     pub fn dequantize_row(&self, index: usize, out: &mut [f32]) -> Result<(), TensorError> {
         let row = self.row(index).ok_or(TensorError::RowOutOfRange {
             index,
-            rows: self.rows(),
+            rows: self.rows().unwrap_or(0),
         })?;
         Ok(quant::dequantize(self.kind, row, out)?)
     }
@@ -342,7 +399,7 @@ mod tests {
         assert_eq!(tensor.kind(), TensorType::Q4_0);
         assert_eq!(tensor.dims(), &[32, 2]);
         assert_eq!(tensor.row_len(), 32);
-        assert_eq!(tensor.rows(), 2);
+        assert_eq!(tensor.rows(), Some(2));
         assert_eq!(tensor.row_bytes(), 18);
         assert_eq!(tensor.elements(), 64);
         assert_eq!(tensor.bytes().len(), 36);
@@ -427,6 +484,43 @@ mod tests {
     }
 
     #[test]
+    fn dots_a_row_range_without_copying() {
+        let bytes = model(&[32, 2], 2, &q4_0_data());
+        let gguf = Gguf::open(bytes.as_slice()).expect("parse");
+        let tensor = Tensor::load(&gguf, "weight").expect("load");
+        let input = vec![1f32; 32];
+        let prepared = PreparedInput::default();
+        let mut out = [0f32; 1];
+        tensor
+            .dot_rows_prepared_range(&input, &prepared, 1, &mut out)
+            .expect("range");
+        assert_eq!(out[0].to_bits(), 0f32.to_bits());
+        assert_eq!(
+            tensor
+                .dot_rows_prepared_range(&input, &prepared, 2, &mut out)
+                .err(),
+            Some(TensorError::RowOutOfRange { index: 2, rows: 2 })
+        );
+        assert_eq!(
+            tensor
+                .dot_rows_prepared_range(&input, &prepared, usize::MAX, &mut out)
+                .err(),
+            Some(TensorError::RowOutOfRange {
+                index: usize::MAX,
+                rows: 2
+            })
+        );
+        let inputs = vec![1f32; 64];
+        let prepared_batch = [PreparedInput::default(), PreparedInput::default()];
+        let mut batch = [0f32; 2];
+        tensor
+            .dot_rows_batch_prepared_range(&inputs, &prepared_batch, 2, 0, &mut batch)
+            .expect("batch range");
+        assert_eq!(batch[0].to_bits(), (-256f32).to_bits());
+        assert_eq!(batch[1].to_bits(), (-256f32).to_bits());
+    }
+
+    #[test]
     fn rejects_missing_tensor() {
         let bytes = model(&[32], 2, &q4_0_data()[..18]);
         let gguf = Gguf::open(bytes.as_slice()).expect("parse");
@@ -462,6 +556,19 @@ mod tests {
     }
 
     #[test]
+    fn rows_reports_overflow_without_panicking() {
+        let tensor = Tensor {
+            name: String::from("bad"),
+            kind: TensorType::F32,
+            stored_kind: TensorType::F32,
+            dims: alloc::vec![1, u64::MAX, 2],
+            data: Cow::Borrowed(&[]),
+        };
+        assert_eq!(tensor.rows(), None);
+        assert_eq!(tensor.elements(), 0);
+    }
+
+    #[test]
     fn weights_container_finds_tensors() {
         let bytes = model(&[32, 2], 2, &q4_0_data());
         let gguf = Gguf::open(bytes.as_slice()).expect("parse");
@@ -470,7 +577,7 @@ mod tests {
         assert!(!weights.is_empty());
         assert!(weights.has("weight"));
         assert!(!weights.has("bias"));
-        assert_eq!(weights.get("weight").expect("get").rows(), 2);
+        assert_eq!(weights.get("weight").expect("get").rows(), Some(2));
         assert_eq!(
             weights.get("bias").err(),
             Some(TensorError::Missing(String::from("bias")))

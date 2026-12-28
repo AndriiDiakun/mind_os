@@ -12,7 +12,7 @@ pub const PROGRAM_SIZE_LIMIT: u64 = 2 * 1024 * 1024;
 pub const PROGRAM_PAGE_LIMIT: usize = 8192;
 pub const OPEN_BUFFER_BUDGET: usize = 512 * 1024;
 
-pub const HEAP_MAX_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+pub const HEAP_MAX_BYTES: u64 = 32 * 1024 * 1024 * 1024;
 pub const MMAP_MAX_BYTES: u64 = 256 * 1024 * 1024 * 1024;
 pub const MMAP_LARGE_MIN: u64 = 2 * 1024 * 1024;
 pub const MMAP_REGION_LIMIT: usize = 64;

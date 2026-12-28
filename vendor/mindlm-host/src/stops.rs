@@ -1,20 +1,15 @@
 use mindlm_core::tokenizer::Tokenizer;
 
-use crate::chatml;
+use crate::chatml::ChatFormat;
 
-const EOS_TEXT: &str = "<|endoftext|>";
-
-pub fn collect(tokenizer: &Tokenizer, extra: &[String]) -> Result<Vec<u32>, String> {
-    let im_end = tokenizer
-        .token_id(chatml::IM_END)
-        .ok_or_else(|| String::from("the model has no <|im_end|> token"))?;
-    let mut stops = Vec::with_capacity(extra.len() + 3);
-    push(&mut stops, im_end);
-    for text in [chatml::IM_START, EOS_TEXT] {
-        if let Some(id) = tokenizer.token_id(text) {
-            push(&mut stops, id);
-        }
-    }
+pub fn collect(
+    tokenizer: &Tokenizer,
+    format: ChatFormat,
+    extra: &[String],
+) -> Result<Vec<u32>, String> {
+    let mut stops = format
+        .stop_ids(tokenizer)
+        .map_err(|error| error.to_string())?;
     for marker in extra {
         let id = marker_id(
             marker,

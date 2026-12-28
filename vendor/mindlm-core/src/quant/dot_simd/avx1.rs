@@ -1,6 +1,8 @@
 use super::shared::{high_mask, horizontal_sum};
 use crate::quant::half::f16;
-use crate::quant::kquant::{scale_min, BLOCK_ELEMENTS, Q4_K_BLOCK_BYTES, Q6_K_BLOCK_BYTES};
+use crate::quant::kquant::{
+    scale_min, BLOCK_ELEMENTS, Q4_K_BLOCK_BYTES, Q5_K_BLOCK_BYTES, Q6_K_BLOCK_BYTES,
+};
 use core::arch::x86_64::*;
 
 #[target_feature(enable = "avx,sse4.1")]
@@ -392,6 +394,182 @@ pub(super) unsafe fn q4_k_rows_batch(
         }
         if token < tokens {
             out_row[token] = q4_k_row(row, &inputs[token * row_len..(token + 1) * row_len]);
+        }
+    }
+}
+
+#[target_feature(enable = "avx,sse4.1")]
+#[inline]
+unsafe fn q5_quants8(ql: *const u8, qh: *const u8, mask: u8, high_nibble: bool) -> __m256 {
+    let raw = _mm_loadl_epi64(ql as *const __m128i);
+    let nibble = if high_nibble {
+        _mm_and_si128(_mm_srli_epi16(raw, 4), _mm_set1_epi8(0x0F))
+    } else {
+        _mm_and_si128(raw, _mm_set1_epi8(0x0F))
+    };
+    let raw_high = _mm_loadl_epi64(qh as *const __m128i);
+    let bit = _mm_set1_epi8(mask as i8);
+    let selected = _mm_cmpeq_epi8(_mm_and_si128(raw_high, bit), bit);
+    let high = _mm_and_si128(selected, _mm_set1_epi8(0x10));
+    widen(_mm_or_si128(nibble, high))
+}
+
+#[target_feature(enable = "avx,sse4.1")]
+#[inline]
+unsafe fn q5_k_row(src: &[u8], input: &[f32]) -> f32 {
+    let mut acc = [_mm256_setzero_ps(); 4];
+
+    for (block, values) in src
+        .chunks_exact(Q5_K_BLOCK_BYTES)
+        .zip(input.chunks_exact(BLOCK_ELEMENTS))
+    {
+        let scale = f16(u16::from_le_bytes([block[0], block[1]]));
+        let minimum = f16(u16::from_le_bytes([block[2], block[3]]));
+        let scales = &block[4..16];
+        let qh = block[16..48].as_ptr();
+        let quants = block[48..176].as_ptr();
+        let values = values.as_ptr();
+        let mut u1 = 1u8;
+        let mut u2 = 2u8;
+
+        for group in 0..4 {
+            let (scale0, min0) = scale_min(scales, group * 2);
+            let (scale1, min1) = scale_min(scales, group * 2 + 1);
+            let factor0 = _mm256_set1_ps(scale * scale0 as f32);
+            let offset0 = _mm256_set1_ps(minimum * min0 as f32);
+            let factor1 = _mm256_set1_ps(scale * scale1 as f32);
+            let offset1 = _mm256_set1_ps(minimum * min1 as f32);
+            let chunk = quants.add(group * 32);
+            let base = group * 64;
+
+            for (sub, slot) in acc.iter_mut().enumerate() {
+                let low = q5_quants8(chunk.add(sub * 8), qh.add(sub * 8), u1, false);
+                let low = msub(low, factor0, offset0);
+                *slot = madd(low, _mm256_loadu_ps(values.add(base + sub * 8)), *slot);
+
+                let high = q5_quants8(chunk.add(sub * 8), qh.add(sub * 8), u2, true);
+                let high = msub(high, factor1, offset1);
+                *slot = madd(
+                    high,
+                    _mm256_loadu_ps(values.add(base + 32 + sub * 8)),
+                    *slot,
+                );
+            }
+            u1 <<= 2;
+            u2 <<= 2;
+        }
+    }
+
+    horizontal_sum(_mm256_add_ps(
+        _mm256_add_ps(acc[0], acc[1]),
+        _mm256_add_ps(acc[2], acc[3]),
+    ))
+}
+
+#[target_feature(enable = "avx,sse4.1")]
+#[inline]
+unsafe fn q5_k_pair(src: &[u8], first: &[f32], second: &[f32]) -> (f32, f32) {
+    let mut acc = [_mm256_setzero_ps(); 4];
+    let mut other = [_mm256_setzero_ps(); 4];
+
+    for (block, (left, right)) in src.chunks_exact(Q5_K_BLOCK_BYTES).zip(
+        first
+            .chunks_exact(BLOCK_ELEMENTS)
+            .zip(second.chunks_exact(BLOCK_ELEMENTS)),
+    ) {
+        let scale = f16(u16::from_le_bytes([block[0], block[1]]));
+        let minimum = f16(u16::from_le_bytes([block[2], block[3]]));
+        let scales = &block[4..16];
+        let qh = block[16..48].as_ptr();
+        let quants = block[48..176].as_ptr();
+        let left = left.as_ptr();
+        let right = right.as_ptr();
+        let mut u1 = 1u8;
+        let mut u2 = 2u8;
+
+        for group in 0..4 {
+            let (scale0, min0) = scale_min(scales, group * 2);
+            let (scale1, min1) = scale_min(scales, group * 2 + 1);
+            let factor0 = _mm256_set1_ps(scale * scale0 as f32);
+            let offset0 = _mm256_set1_ps(minimum * min0 as f32);
+            let factor1 = _mm256_set1_ps(scale * scale1 as f32);
+            let offset1 = _mm256_set1_ps(minimum * min1 as f32);
+            let chunk = quants.add(group * 32);
+            let base = group * 64;
+
+            for (sub, (first_slot, second_slot)) in acc.iter_mut().zip(other.iter_mut()).enumerate()
+            {
+                let low = q5_quants8(chunk.add(sub * 8), qh.add(sub * 8), u1, false);
+                let low = msub(low, factor0, offset0);
+                *first_slot =
+                    madd(low, _mm256_loadu_ps(left.add(base + sub * 8)), *first_slot);
+                *second_slot = madd(
+                    low,
+                    _mm256_loadu_ps(right.add(base + sub * 8)),
+                    *second_slot,
+                );
+
+                let high = q5_quants8(chunk.add(sub * 8), qh.add(sub * 8), u2, true);
+                let high = msub(high, factor1, offset1);
+                *first_slot = madd(
+                    high,
+                    _mm256_loadu_ps(left.add(base + 32 + sub * 8)),
+                    *first_slot,
+                );
+                *second_slot = madd(
+                    high,
+                    _mm256_loadu_ps(right.add(base + 32 + sub * 8)),
+                    *second_slot,
+                );
+            }
+            u1 <<= 2;
+            u2 <<= 2;
+        }
+    }
+
+    (
+        horizontal_sum(_mm256_add_ps(
+            _mm256_add_ps(acc[0], acc[1]),
+            _mm256_add_ps(acc[2], acc[3]),
+        )),
+        horizontal_sum(_mm256_add_ps(
+            _mm256_add_ps(other[0], other[1]),
+            _mm256_add_ps(other[2], other[3]),
+        )),
+    )
+}
+
+#[target_feature(enable = "avx,sse4.1")]
+pub(super) unsafe fn q5_k_rows(weights: &[u8], row_bytes: usize, input: &[f32], out: &mut [f32]) {
+    for (row, slot) in weights.chunks_exact(row_bytes).zip(out.iter_mut()) {
+        *slot = q5_k_row(row, input);
+    }
+}
+
+#[target_feature(enable = "avx,sse4.1")]
+pub(super) unsafe fn q5_k_rows_batch(
+    weights: &[u8],
+    row_bytes: usize,
+    inputs: &[f32],
+    tokens: usize,
+    out: &mut [f32],
+) {
+    let row_len = row_bytes / Q5_K_BLOCK_BYTES * BLOCK_ELEMENTS;
+    for (index, row) in weights.chunks_exact(row_bytes).enumerate() {
+        let out_row = &mut out[index * tokens..(index + 1) * tokens];
+        let mut token = 0;
+        while token + 1 < tokens {
+            let (first, second) = q5_k_pair(
+                row,
+                &inputs[token * row_len..(token + 1) * row_len],
+                &inputs[(token + 1) * row_len..(token + 2) * row_len],
+            );
+            out_row[token] = first;
+            out_row[token + 1] = second;
+            token += 2;
+        }
+        if token < tokens {
+            out_row[token] = q5_k_row(row, &inputs[token * row_len..(token + 1) * row_len]);
         }
     }
 }

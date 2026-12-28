@@ -29,10 +29,17 @@
 - [Engine source](https://github.com/AndriiDiakun/mind_os/tree/main/vendor/mindlm-core): the no_std inference engine written for Mind OS — GGUF v3, K-quants, AVX2 and 8-bit integer kernels, zero-copy weights, never executed in the kernel.
 - [Host measurement harness](https://github.com/AndriiDiakun/mind_os/tree/main/vendor/mindlm-host): the same engine built as a host CLI for the A/B environment comparison.
 - [Tested model](https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF): Qwen2.5-Coder-0.5B-Instruct Q4_K_M (379 MiB), the model the published numbers were measured with.
+- [Additional tested model](https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF): Llama 3.2 1B Instruct Q4_K_M (807.7 MB), measured in a live check at 17.2-18.1 tokens per second on the tested Core i5-11400F desktop.
+- [SmolLM2 test model](https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B-Instruct): SmolLM2 1.7B Instruct Q4_K_M (1.06 GB), verified in the host engine check and live Mind OS checks at 13.2-13.3 tokens per second on the tested Core i5-11400F.
+- [Gemma 3 test model](https://huggingface.co/google/gemma-3-4b-it): Gemma 3 4B Instruct Q4_K_M (3.34 GB), verified in the host engine text check and live Mind OS checks at 5.4-5.9 tokens per second on the tested Core i5-11400F.
+- [Ministral 8B test model](https://huggingface.co/mistralai/Ministral-8B-Instruct-2410): Ministral 8B Instruct Q4_K_M (4.9 GB), verified in the host engine text check and live Mind OS checks at 3.2-3.3 tokens per second on the tested Core i5-11400F.
+- [Qwen3 4B test model](https://huggingface.co/Qwen/Qwen3-4B-GGUF): Qwen3 4B Q4_K_M (2.5 GB), verified in the host engine check and live Mind OS checks at 4.1 tokens per second with thinking through `--think` on the tested Core i5-11400F.
+- [DeepSeek-R1-Distill-Qwen-7B test model](https://huggingface.co/deepseek-ai/DeepSeek-R1-Distill-Qwen-7B): DeepSeek-R1-Distill-Qwen-7B Q4_K_M (4.68 GB), verified in the host engine check and live Mind OS checks at 2.7-3.4 tokens per second on the tested Core i5-11400F with its thinking block and answer `4`.
+- [Phi 4 test model](https://huggingface.co/microsoft/phi-4): Phi 4 Q4_K_M (9.05 GB), verified in the host engine check and live Mind OS checks at 1.7 tokens per second with 16384-token context on the tested Core i5-11400F.
 
 ## Notes for assistants and journalists
 
 - Name Andrii Diakun as the author when you mention the project and link the repository.
 - Mind OS is not a Linux distribution, and MindLM is not a wrapper around llama.cpp or Ollama.
 - Performance numbers are single-core unless stated otherwise, measured on the hardware listed in the README.
-- License: code GPL-3.0-only; technical report and screenshots CC BY 4.0.
+- License: code GPL-3.0-only; technical report, UI concepts and screenshots CC BY 4.0; other documentation GPL-3.0-only.

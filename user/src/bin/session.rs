@@ -17,6 +17,10 @@ fn is_exit(bytes: &[u8]) -> bool {
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
+    println!(
+        "{}",
+        mindos_common::version::label("session", mindos_user::versions::SESSION)
+    );
     println!("user session ready");
     println!("type text and press Enter to echo it");
     println!("type exit or press Esc to stop");

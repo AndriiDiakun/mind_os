@@ -28,3 +28,9 @@ def test_buffered_limits_fit_the_kernel_heap() -> None:
     assert page_limit * 64 <= heap_size // 4
     assert file_limit <= heap_size // 4
     assert open_budget <= heap_size // 8
+
+
+def test_user_heap_limit_matches_common_constant() -> None:
+    config = (ROOT / "src" / "kernel" / "user" / "config.rs").read_text(encoding="utf-8")
+    common = (ROOT / "common" / "src" / "lib.rs").read_text(encoding="utf-8")
+    assert constant(common, "USER_HEAP_MAX_BYTES") == constant(config, "HEAP_MAX_BYTES")

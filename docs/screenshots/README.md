@@ -11,9 +11,10 @@ Real captures only. UI concepts live in [`../concepts/`](../concepts/).
 | [`bare-metal-three-machines.jpg`](bare-metal-three-machines.jpg) | Mind OS 0.1.0 on three physical machines: a Core i5-11400 desktop, a MacBook Pro Late 2011 and an ASUS laptop, as proof that the system boots on real hardware |
 | [`chat-pc.jpg`](chat-pc.jpg) | Mind OS 1.0.0 on a physical desktop: a single-core `chat qwen.gguf -v -n 128` run generated 128 tokens in 4.14 s at 30.9 tokens/s |
 
-The four `*-qemu.png` frames are QEMU/OVMF at 1280×800 with the default `hud` theme, taken from
-the current build; `python -m scripts.ui_probe` reproduces them and writes fresh frames to
-`target/ui_probe/`.
+The four `*-qemu.png` frames are QEMU/OVMF at 1280×800 with the default `hud` theme; they are
+regenerated with `python -m scripts.ui_probe`, which writes fresh frames to `target/ui_probe/`.
+The PNG files do not embed a build stamp; the final 1.1.0 release screenshots should be refreshed
+from the tagged build.
 The `.jpg` files are photos of real hardware.
 
 ## Licence

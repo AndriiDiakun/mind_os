@@ -1,4 +1,5 @@
 pub mod chip_layout;
+pub mod clipboard;
 pub mod commands;
 pub mod dashboard;
 pub mod editor;
@@ -37,8 +38,9 @@ use crate::kernel::BootInfo;
 use commands::{execute_command, CommandOutput};
 use chip_layout::{ChipAction, Hover, Layout, Rect};
 use dashboard::{Menu, MenuAction, MenuItem, MenuKind, PROMPT};
+use clipboard::{Clipboard, PasteOutcome};
 use editor::{Editor, EditorError};
-use pager::{Pager, PagerState};
+use pager::{PageLine, Pager, PagerState};
 
 const INPUT_LIMIT: usize = 512;
 const SESSION_INPUT_LIMIT: usize = 255;
@@ -107,6 +109,7 @@ fn note_session_drop(reason: &str) {
 pub struct TerminalLine {
     pub text: String,
     pub color: Rgb888,
+    pub continuation: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -152,13 +155,14 @@ pub struct KernelTerminal {
     history_scroll: usize,
     pager: Option<Pager>,
     pager_session: Option<PagerSession>,
+    pager_history_start: Option<usize>,
     auto_pager: bool,
     dirty: TerminalDirty,
     metrics: Metrics,
     screen_w: i32,
     text_px: i32,
     selection: Option<Selection>,
-    clipboard: String,
+    clipboard: Clipboard,
     last_output: Vec<String>,
     left_down: bool,
     selecting: bool,
@@ -220,6 +224,7 @@ impl KernelTerminal {
             history_scroll: 0,
             pager: None,
             pager_session: None,
+            pager_history_start: None,
             auto_pager: false,
             dirty: TerminalDirty {
                 full: true,
@@ -229,7 +234,7 @@ impl KernelTerminal {
             screen_w,
             text_px,
             selection: None,
-            clipboard: String::new(),
+            clipboard: Clipboard::new(),
             last_output: Vec::new(),
             left_down: false,
             selecting: false,
@@ -350,21 +355,32 @@ impl KernelTerminal {
     pub fn push_line(&mut self, text: String, color: Rgb888) {
         let rows = wrap_px(&text, self.text_px, &|ch| self.metrics.terminal_char_w(ch));
         for row in rows {
-            self.push_row(row, color);
+            self.push_row(row, color, false);
         }
     }
 
-    fn push_row(&mut self, text: String, color: Rgb888) {
+    fn push_page_line(&mut self, line: PageLine) {
+        self.push_row(line.text, line.color, line.continuation);
+    }
+
+    fn push_row(&mut self, text: String, color: Rgb888, continuation: bool) {
         let index = self.history.len();
         while self.history.len() >= self.capacity + SCROLLBACK_ROWS {
             self.history.remove(0);
+            if let Some(start) = self.pager_history_start.as_mut() {
+                *start = start.saturating_sub(1);
+            }
             self.selection = None;
             self.dirty.full = true;
         }
         if self.history_scroll > 0 {
             self.history_scroll = self.history_scroll.saturating_add(1);
         }
-        self.history.push(TerminalLine { text, color });
+        self.history.push(TerminalLine {
+            text,
+            color,
+            continuation,
+        });
         self.history_scroll = self.history_scroll.min(self.max_scroll());
         if !self.dirty.full {
             let from = if self.history_scroll == 0 && self.history_rows() > self.capacity {
@@ -420,6 +436,7 @@ impl KernelTerminal {
             return;
         }
         self.auto_pager = false;
+        self.clear_selection();
         for _ in 0..detents {
             if self.pager.is_none() {
                 break;
@@ -466,6 +483,7 @@ impl KernelTerminal {
         }
         self.history.clear();
         self.history_scroll = 0;
+        self.pager_history_start = None;
         self.selection = None;
         self.left_down = false;
         self.selecting = false;
@@ -637,7 +655,11 @@ impl KernelTerminal {
             Key::PageUp => self.scroll_page(true),
             Key::PageDown => self.scroll_page(false),
             Key::Copy => self.copy_or_last(),
-            Key::Paste => self.paste(),
+            Key::Paste => {
+                if self.paste_input(INPUT_LIMIT) {
+                    self.dirty.input = true;
+                }
+            }
             Key::Escape | Key::Tab | Key::Save | Key::Layout | Key::F11 | Key::Char(_) => {}
         }
     }
@@ -706,8 +728,10 @@ impl KernelTerminal {
         let mut header = String::from(tr(Msg::CatHeaderPrefix));
         header.push_str(&path);
         self.push_line(header, theme::mauve());
+        self.pager_history_start = Some(self.history.len());
         if handle.size() == 0 {
             self.push_line(String::from(tr(Msg::EmptyFile)), theme::overlay());
+            self.pager_history_start = None;
             self.finish_pager_session(0);
             return;
         }
@@ -816,7 +840,7 @@ impl KernelTerminal {
                 }
                 Key::Paste => {
                     if !clipboard.is_empty() {
-                        editor.insert_text(&clipboard);
+                        editor.insert_text(clipboard.text());
                     }
                 }
                 Key::Copy => {
@@ -825,7 +849,7 @@ impl KernelTerminal {
                     if row + 1 < editor.line_count() {
                         copied.push('\n');
                     }
-                    self.clipboard = copied;
+                    self.clipboard.set(copied);
                     notice = Some(tr(Msg::EditorCopied));
                 }
                 Key::Escape | Key::Save | Key::Layout | Key::F11 | Key::PageUp | Key::PageDown => {}
@@ -1206,14 +1230,8 @@ impl KernelTerminal {
             return;
         }
         match key {
-            Key::PageUp => {
-                self.scroll_page(true);
-                return;
-            }
-            Key::PageDown => {
-                self.scroll_page(false);
-                return;
-            }
+            Key::PageUp => self.scroll_page(true),
+            Key::PageDown => self.scroll_page(false),
             Key::Char(c) if !c.is_control() => {
                 if line_edit::insert(&mut self.input, &mut self.cursor, c, SESSION_INPUT_LIMIT) {
                     input::replace_line(&self.input);
@@ -1266,6 +1284,15 @@ impl KernelTerminal {
             }
             Key::Up => self.session_previous(),
             Key::Down => self.session_next(),
+            Key::Copy => self.copy_or_last(),
+            Key::Paste => {
+                if self.paste_input(SESSION_INPUT_LIMIT) {
+                    input::replace_line(&self.input);
+                    self.session_pos = None;
+                    self.session_draft.clear();
+                    self.dirty.input = true;
+                }
+            }
             Key::Enter => {
                 for pending in console::drain_lines() {
                     let color = theme::style_color(pending.style);
@@ -1345,6 +1372,7 @@ impl KernelTerminal {
         if self.session.take().is_some() {
             if let Some(session) = self.pager_session.take() {
                 self.pager = None;
+                self.pager_history_start = None;
                 self.auto_pager = false;
                 user::sched::wake_pager(
                     session.pid,
@@ -1483,6 +1511,7 @@ impl KernelTerminal {
         self.busy_visible = false;
         if let Some(session) = self.pager_session.take() {
             self.pager = None;
+            self.pager_history_start = None;
             self.auto_pager = false;
             user::sched::wake_pager(
                 session.pid,
@@ -1559,6 +1588,7 @@ impl KernelTerminal {
             }
             return;
         }
+        self.pager_history_start = Some(self.history.len());
         self.pager = Some(Pager::output(rows, self.metrics, self.text_px));
         self.auto_pager = false;
         self.dirty.full = true;
@@ -1572,6 +1602,7 @@ impl KernelTerminal {
     pub fn start_log_pager(&mut self, lines: Vec<String>, auto: bool, vfs: &VfsManager) {
         self.push_line(String::from(tr(Msg::LogTitle)), theme::mauve());
         self.selection = None;
+        self.pager_history_start = Some(self.history.len());
         self.pager = Some(Pager::text(lines, self.metrics, self.text_px));
         self.auto_pager = auto;
         self.dirty.full = true;
@@ -1582,7 +1613,9 @@ impl KernelTerminal {
         self.auto_pager = false;
         match key {
             Key::Char('q') | Key::Char('Q') | Key::Escape => {
+                self.clear_selection();
                 self.pager = None;
+                self.pager_history_start = None;
                 self.auto_pager = false;
                 self.dirty.full = true;
                 self.push_line(String::new(), theme::text());
@@ -1591,7 +1624,10 @@ impl KernelTerminal {
             }
             Key::Copy => self.copy_pager(),
             Key::Save | Key::Layout | Key::Paste | Key::F11 => {}
-            _ => self.fill_pager_page(vfs),
+            _ => {
+                self.clear_selection();
+                self.fill_pager_page(vfs);
+            }
         }
     }
 
@@ -1610,14 +1646,14 @@ impl KernelTerminal {
         }
 
         let page_len = self.capacity.saturating_sub(2);
-        let mut page: Vec<(String, Rgb888)> = Vec::new();
+        let mut page: Vec<PageLine> = Vec::new();
         let state = match self.pager.as_mut() {
             Some(pager) => pager.next_page(vfs, &mut page, page_len),
             None => return,
         };
 
-        for (text, color) in page {
-            self.push_line(text, color);
+        for line in page {
+            self.push_page_line(line);
         }
 
         match state {
@@ -1629,6 +1665,7 @@ impl KernelTerminal {
                     _ => tr(Msg::PagerEnd),
                 };
                 self.pager = None;
+                self.pager_history_start = None;
                 self.auto_pager = false;
                 self.dirty.full = true;
                 self.push_line(String::new(), theme::text());
@@ -1638,6 +1675,7 @@ impl KernelTerminal {
             PagerState::Binary => {
                 let size = self.pager.as_ref().map(|pager| pager.size()).unwrap_or(0);
                 self.pager = None;
+                self.pager_history_start = None;
                 self.auto_pager = false;
                 self.dirty.full = true;
                 let msg = format!(
@@ -1652,6 +1690,7 @@ impl KernelTerminal {
             }
             PagerState::Error(err) => {
                 self.pager = None;
+                self.pager_history_start = None;
                 self.auto_pager = false;
                 self.dirty.full = true;
                 self.push_line(String::new(), theme::text());
@@ -1677,6 +1716,13 @@ impl KernelTerminal {
                 self.dirty.header = true;
                 self.dirty.chips = self.layout.band();
             }
+            let left = buttons & 0x01 != 0;
+            if left && !self.left_down {
+                self.left_down = true;
+                self.begin_selection(x, y, screen_h);
+                return;
+            }
+            self.update_selection(x, y, left, screen_h);
             return;
         }
         if self.editor.is_some() {
@@ -1711,8 +1757,8 @@ impl KernelTerminal {
                 return;
             }
             if self.inside_input(y, screen_h) {
-                self.selection = None;
                 self.selecting = false;
+                self.clear_selection();
                 self.place_cursor(x);
                 return;
             }
@@ -1745,26 +1791,32 @@ impl KernelTerminal {
                 self.close_menu();
                 return;
             }
-            if !self.inside_text(y, screen_h) {
-                self.selecting = false;
-                if let Some(selection) = self.selection.take() {
-                    self.mark_row(selection.anchor.0.min(selection.focus.0));
-                }
-                return;
-            }
-            let point = self.text_point(x, y, screen_h);
-            let previous = self
-                .selection
-                .map(|current| current.anchor.0.min(current.focus.0));
-            self.selection = Some(Selection {
-                anchor: point,
-                focus: point,
-            });
-            self.selecting = true;
-            let from = previous.map_or(point.0, |row| row.min(point.0));
-            self.mark_row(from);
+            self.begin_selection(x, y, screen_h);
             return;
         }
+        self.update_selection(x, y, left, screen_h);
+    }
+
+    fn begin_selection(&mut self, x: i32, y: i32, screen_h: i32) {
+        if !self.inside_text(y, screen_h) {
+            self.selecting = false;
+            self.clear_selection();
+            return;
+        }
+        let point = self.text_point(x, y, screen_h);
+        let previous = self
+            .selection
+            .map(|current| current.anchor.0.min(current.focus.0));
+        self.selection = Some(Selection {
+            anchor: point,
+            focus: point,
+        });
+        self.selecting = true;
+        let from = previous.map_or(point.0, |row| row.min(point.0));
+        self.mark_row(from);
+    }
+
+    fn update_selection(&mut self, x: i32, y: i32, left: bool, screen_h: i32) {
         if left {
             if !self.selecting {
                 return;
@@ -1920,32 +1972,27 @@ impl KernelTerminal {
         } else {
             (selection.focus, selection.anchor)
         };
-        if start == end {
-            return None;
-        }
-        let mut text = String::new();
-        for row in start.0..=end.0 {
-            let line = &self.history.get(row)?.text;
-            let from = if row == start.0 { start.1 } else { 0 }.min(line.len());
-            let to = if row == end.0 { end.1 } else { line.len() }.min(line.len());
-            if from < to {
-                text.push_str(&line[from..to]);
-            }
-            if row != end.0 {
-                text.push('\n');
-            }
-        }
-        if text.is_empty() {
-            None
-        } else {
-            Some(text)
+        clipboard::selection_text(
+            |row| {
+                self.history
+                    .get(row)
+                    .map(|line| (line.text.as_str(), line.continuation))
+            },
+            start,
+            end,
+        )
+    }
+
+    fn clear_selection(&mut self) {
+        if let Some(selection) = self.selection.take() {
+            self.mark_row(selection.anchor.0.min(selection.focus.0));
         }
     }
 
     fn copy_selection(&mut self) -> bool {
         match self.selection_text() {
             Some(text) => {
-                self.clipboard = text;
+                self.clipboard.set(text);
                 true
             }
             None => false,
@@ -1966,53 +2013,46 @@ impl KernelTerminal {
             }
             text.push_str(line);
         }
-        self.clipboard = text;
-    }
-
-    fn history_text(&self) -> String {
-        let mut text = String::new();
-        for (index, line) in self.history.iter().enumerate() {
-            if index > 0 {
-                text.push('\n');
-            }
-            text.push_str(&line.text);
-        }
-        text
+        self.clipboard.set(text);
     }
 
     fn copy_pager(&mut self) {
-        let text = self
-            .pager
-            .as_ref()
-            .and_then(|pager| pager.all_text())
-            .unwrap_or_else(|| self.history_text());
+        if self.copy_selection() {
+            return;
+        }
+        let text = match self.pager.as_ref().and_then(|pager| pager.all_text()) {
+            Some(text) => text,
+            None => match self.pager_history_start {
+                Some(start) => clipboard::range_text(
+                    |row| {
+                        self.history
+                            .get(row)
+                            .map(|line| (line.text.as_str(), line.continuation))
+                    },
+                    start,
+                    self.history.len(),
+                ),
+                None => String::new(),
+            },
+        };
         if !text.is_empty() {
-            self.clipboard = text;
+            self.clipboard.set(text);
         }
     }
 
-    fn paste(&mut self) {
-        if self.clipboard.is_empty() {
-            return;
-        }
-        let multiline = self.clipboard.contains('\n');
-        let overflow = self.input.len() + self.clipboard.len() > INPUT_LIMIT;
-        if multiline || overflow {
-            self.push_line(String::from(tr(Msg::PasteUseEditor)), theme::lavender());
-            return;
-        }
-        let mut changed = false;
-        for ch in self.clipboard.chars() {
-            if ch.is_control() {
-                continue;
+    fn paste_input(&mut self, limit: usize) -> bool {
+        match clipboard::paste_line(
+            self.clipboard.text(),
+            &mut self.input,
+            &mut self.cursor,
+            limit,
+        ) {
+            PasteOutcome::Inserted => true,
+            PasteOutcome::Empty => false,
+            PasteOutcome::Rejected => {
+                self.push_line(String::from(tr(Msg::PasteUseEditor)), theme::lavender());
+                false
             }
-            if !line_edit::insert(&mut self.input, &mut self.cursor, ch, INPUT_LIMIT) {
-                break;
-            }
-            changed = true;
-        }
-        if changed {
-            self.dirty.input = true;
         }
     }
 
@@ -2464,6 +2504,7 @@ impl KernelTerminal {
                 let line = TerminalLine {
                     text: self.session_tail.clone(),
                     color: theme::style_color(self.session_tail_style),
+                    continuation: false,
                 };
                 self.draw_history_line(display, index, &line, line_y);
             }
@@ -2504,6 +2545,8 @@ impl KernelTerminal {
             Msg::ProgressCopy
         } else if kind == mindos_common::progress::PREPARE {
             Msg::ProgressPrepare
+        } else if kind == mindos_common::progress::UNLOAD {
+            Msg::ProgressUnload
         } else {
             Msg::GgufScanProgress
         };
@@ -2788,6 +2831,7 @@ impl KernelTerminal {
                     let line = TerminalLine {
                         text: self.session_tail.clone(),
                         color: theme::style_color(self.session_tail_style),
+                        continuation: false,
                     };
                     self.draw_history_line(display, index, &line, line_y);
                 }

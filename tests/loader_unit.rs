@@ -97,6 +97,17 @@ mod tests {
     use super::layout;
     use super::loader::{self, LoadError};
 
+    #[test]
+    fn aslr_uses_the_full_aligned_image_window() {
+        assert_eq!(layout::ASLR_ALIGN, 4096);
+        assert_eq!(layout::ASLR_SLOTS, 16_777_216);
+        assert_eq!(layout::IMAGE_BASE % layout::ASLR_ALIGN, 0);
+        assert_eq!(
+            layout::ASLR_SLOTS * layout::ASLR_ALIGN,
+            layout::IMAGE_LIMIT - layout::IMAGE_BASE
+        );
+    }
+
     const EHDR: usize = 64;
     const PHDR: usize = 56;
     const FILE_SIZE: usize = 0x4000;

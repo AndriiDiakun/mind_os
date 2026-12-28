@@ -179,7 +179,8 @@ fn run() -> bool {
         return false;
     };
     let cpu = cpu::current();
-    let Some(claim) = claim(cpu == 0) else {
+    let allow_user = cpu != 0 || crate::kernel::interrupts::smp::ap_count() == 0;
+    let Some(claim) = claim(cpu == 0, allow_user) else {
         return false;
     };
     preempt::reset_quantum();
@@ -419,8 +420,8 @@ fn fault_exit(pid: u32, info: Fault, generation: u64) {
     }
 }
 
-fn claim(allow_root: bool) -> Option<Claim> {
-    TABLE.lock().as_mut()?.claim(allow_root)
+fn claim(allow_root: bool, allow_user: bool) -> Option<Claim> {
+    TABLE.lock().as_mut()?.claim(allow_root, allow_user)
 }
 
 fn put(pid: u32, process: Process, files: FileTable, next: Next, generation: u64) {

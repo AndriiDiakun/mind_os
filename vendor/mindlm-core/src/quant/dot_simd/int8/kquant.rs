@@ -1,8 +1,26 @@
 use super::super::shared::{half_scalar, horizontal_sum};
 use super::shared::{load_quants, madd_to_f32};
-use crate::quant::kquant::{Q4_K_BLOCK_BYTES, Q6_K_BLOCK_BYTES};
+use crate::quant::kquant::{Q4_K_BLOCK_BYTES, Q5_K_BLOCK_BYTES, Q6_K_BLOCK_BYTES};
 use crate::quant::prepared::PreparedInput;
 use core::arch::x86_64::*;
+
+#[target_feature(enable = "avx2,fma,f16c")]
+#[inline]
+unsafe fn accumulate_pair(
+    low: __m256i,
+    high: __m256i,
+    q_low: *const i8,
+    q_high: *const i8,
+    factor0: f32,
+    factor1: f32,
+    acc: __m256,
+) -> __m256 {
+    let ones = _mm256_set1_epi16(1);
+    let products0 = madd_to_f32(low, load_quants(q_low), ones);
+    let acc = _mm256_fmadd_ps(products0, _mm256_set1_ps(factor0), acc);
+    let products1 = madd_to_f32(high, load_quants(q_high), ones);
+    _mm256_fmadd_ps(products1, _mm256_set1_ps(factor1), acc)
+}
 
 #[target_feature(enable = "avx2,fma,f16c")]
 #[inline]
@@ -14,15 +32,11 @@ unsafe fn q4_k_group(
     factor1: f32,
     acc: __m256,
 ) -> __m256 {
-    let ones = _mm256_set1_epi16(1);
     let mask = _mm256_set1_epi8(0x0F);
     let raw = _mm256_loadu_si256(packed as *const __m256i);
     let low = _mm256_and_si256(raw, mask);
     let high = _mm256_and_si256(_mm256_srli_epi16(raw, 4), mask);
-    let products0 = madd_to_f32(low, load_quants(q_low), ones);
-    let acc = _mm256_fmadd_ps(products0, _mm256_set1_ps(factor0), acc);
-    let products1 = madd_to_f32(high, load_quants(q_high), ones);
-    _mm256_fmadd_ps(products1, _mm256_set1_ps(factor1), acc)
+    accumulate_pair(low, high, q_low, q_high, factor0, factor1, acc)
 }
 
 #[target_feature(enable = "avx2,fma,f16c")]
@@ -117,6 +131,95 @@ pub(super) unsafe fn q4_k_row(src: &[u8], act: &PreparedInput) -> f32 {
     horizontal_sum(_mm256_add_ps(
         _mm256_add_ps(acc0, acc1),
         _mm256_add_ps(acc2, acc3),
+    )) - horizontal_sum(correction)
+}
+
+#[target_feature(enable = "avx2,fma,f16c")]
+#[inline]
+pub(super) unsafe fn q5_k_row(src: &[u8], act: &PreparedInput) -> f32 {
+    let mut acc = [_mm256_setzero_ps(); 4];
+    let mut correction = _mm256_setzero_ps();
+    let mask = _mm256_set1_epi8(0x0F);
+    let high_bit = _mm256_set1_epi8(0x10);
+    let masks_low = [1u8, 4, 16, 64];
+    let masks_high = [2u8, 8, 32, 128];
+    let blocks = src.len() / Q5_K_BLOCK_BYTES;
+    let base = src.as_ptr();
+    let values = act.values.as_ptr();
+    let act_scales = act.scales.as_ptr();
+    let scaled_sums = act.scaled_sums.as_ptr();
+
+    for block_index in 0..blocks {
+        let block = base.add(block_index * Q5_K_BLOCK_BYTES);
+        let block_scale = half_scalar(u16::from_le((block as *const u16).read_unaligned()));
+        let block_minimum =
+            half_scalar(u16::from_le((block.add(2) as *const u16).read_unaligned()));
+        let b03 = u32::from_le((block.add(4) as *const u32).read_unaligned());
+        let b47 = u32::from_le((block.add(8) as *const u32).read_unaligned());
+        let b8b = u32::from_le((block.add(12) as *const u32).read_unaligned());
+
+        let scales_low = b03 & 0x3F3F_3F3F;
+        let mins_low = b47 & 0x3F3F_3F3F;
+        let scales_high = (b8b & 0x0F0F_0F0F) | (((b03 >> 6) & 0x0303_0303) << 4);
+        let mins_high = ((b8b >> 4) & 0x0F0F_0F0F) | (((b47 >> 6) & 0x0303_0303) << 4);
+        let scale_bytes = _mm_unpacklo_epi32(
+            _mm_cvtsi32_si128(scales_low as i32),
+            _mm_cvtsi32_si128(scales_high as i32),
+        );
+        let min_bytes = _mm_unpacklo_epi32(
+            _mm_cvtsi32_si128(mins_low as i32),
+            _mm_cvtsi32_si128(mins_high as i32),
+        );
+        let scale_values = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(scale_bytes));
+        let min_values = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(min_bytes));
+
+        let act_scale = _mm256_loadu_ps(act_scales.add(block_index * 8));
+        let act_sum = _mm256_loadu_ps(scaled_sums.add(block_index * 8));
+        let factors = _mm256_mul_ps(
+            _mm256_mul_ps(scale_values, act_scale),
+            _mm256_set1_ps(block_scale),
+        );
+        let corrections = _mm256_mul_ps(
+            _mm256_mul_ps(min_values, act_sum),
+            _mm256_set1_ps(block_minimum),
+        );
+        correction = _mm256_add_ps(correction, corrections);
+
+        let mut factor_values = [0f32; 8];
+        _mm256_storeu_ps(factor_values.as_mut_ptr(), factors);
+        let high = _mm256_loadu_si256(block.add(16) as *const __m256i);
+        let quants = block.add(48);
+        let block_values = values.add(block_index * 256);
+
+        for group in 0..4 {
+            let raw = _mm256_loadu_si256(quants.add(group * 32) as *const __m256i);
+            let bit_low = _mm256_set1_epi8(masks_low[group] as i8);
+            let bit_high = _mm256_set1_epi8(masks_high[group] as i8);
+            let selected_low = _mm256_cmpeq_epi8(_mm256_and_si256(high, bit_low), bit_low);
+            let selected_high = _mm256_cmpeq_epi8(_mm256_and_si256(high, bit_high), bit_high);
+            let low = _mm256_or_si256(
+                _mm256_and_si256(raw, mask),
+                _mm256_and_si256(selected_low, high_bit),
+            );
+            let high_quants = _mm256_or_si256(
+                _mm256_and_si256(_mm256_srli_epi16(raw, 4), mask),
+                _mm256_and_si256(selected_high, high_bit),
+            );
+            acc[group] = accumulate_pair(
+                low,
+                high_quants,
+                block_values.add(group * 64),
+                block_values.add(group * 64 + 32),
+                factor_values[group * 2],
+                factor_values[group * 2 + 1],
+                acc[group],
+            );
+        }
+    }
+
+    horizontal_sum(_mm256_add_ps(
+        _mm256_add_ps(acc[0], acc[1]),
+        _mm256_add_ps(acc[2], acc[3]),
     )) - horizontal_sum(correction)
 }
 

@@ -26,6 +26,7 @@ pub enum QuantError {
     OutputMismatch { expected: usize, found: usize },
     InputMismatch { expected: usize, found: usize },
     PreparedMismatch { expected: usize, found: usize },
+    OutOfMemory,
 }
 
 impl fmt::Display for QuantError {
@@ -54,6 +55,7 @@ impl fmt::Display for QuantError {
                     "prepared input mismatch: expected {expected}, found {found}"
                 )
             }
+            Self::OutOfMemory => write!(f, "not enough memory for prepared input"),
         }
     }
 }
@@ -86,6 +88,7 @@ pub fn dequantize(kind: TensorType, src: &[u8], out: &mut [f32]) -> Result<(), Q
         TensorType::Q5_0 => legacy::q5_0(src, out),
         TensorType::Q8_0 => legacy::q8_0(src, out),
         TensorType::Q4K => kquant::q4_k(src, out),
+        TensorType::Q5K => kquant::q5_k(src, out),
         TensorType::Q6K => kquant::q6_k(src, out),
         other => return Err(QuantError::Unsupported(other)),
     }
@@ -103,7 +106,7 @@ mod tests {
     use super::*;
     use alloc::vec;
 
-    const SUPPORTED: [TensorType; 8] = [
+    const SUPPORTED: [TensorType; 9] = [
         TensorType::F32,
         TensorType::F16,
         TensorType::Bf16,
@@ -111,6 +114,7 @@ mod tests {
         TensorType::Q5_0,
         TensorType::Q8_0,
         TensorType::Q4K,
+        TensorType::Q5K,
         TensorType::Q6K,
     ];
 
@@ -157,6 +161,14 @@ mod tests {
             Err(QuantError::NotWholeBlocks {
                 bytes: 17,
                 block: 18
+            })
+        );
+        let mut q5_k = vec![0f32; 256];
+        assert_eq!(
+            dequantize(TensorType::Q5K, &[0u8; 175], &mut q5_k),
+            Err(QuantError::NotWholeBlocks {
+                bytes: 175,
+                block: 176
             })
         );
     }

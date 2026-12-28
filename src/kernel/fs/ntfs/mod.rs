@@ -29,6 +29,9 @@ const UPCASE_RECORD: u64 = 10;
 const UPCASE_BYTES: u64 = 128 * 1024;
 const MAX_INDEX_BLOCKS: u64 = 4096;
 const MAX_INDEX_ENTRIES: usize = 2048;
+const MAX_ATTRIBUTE_LIST_BYTES: u64 = 128 * 1024;
+const MAX_DATA_SEGMENTS: usize = 512;
+const MAX_DATA_EXTENSIONS: usize = 256;
 const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x1000_0000;
 const NAMESPACE_DOS: u8 = 2;
 const NODE_RECORD_MASK: u64 = 0x0000_FFFF_FFFF_FFFF;
@@ -115,13 +118,21 @@ impl Ntfs {
     ) -> Result<Vec<u8>, FsError> {
         if let Some(value) = &attr.resident {
             let len = value.len().min(limit as usize);
-            return Ok(value[..len].to_vec());
+            let mut buf = Vec::new();
+            buf.try_reserve_exact(len)
+                .map_err(|_| FsError::BufferTooSmall)?;
+            buf.extend_from_slice(&value[..len]);
+            return Ok(buf);
         }
         let Some(non_resident) = &attr.non_resident else {
             return Err(FsError::Corrupt);
         };
         let size = non_resident.data_size.min(limit);
-        let mut buf = vec![0u8; size as usize];
+        let length = usize::try_from(size).map_err(|_| FsError::BufferTooSmall)?;
+        let mut buf = Vec::new();
+        buf.try_reserve_exact(length)
+            .map_err(|_| FsError::BufferTooSmall)?;
+        buf.resize(length, 0);
         let got = runlist::read_at(
             drive,
             self.part_start,
@@ -142,11 +153,104 @@ impl Ntfs {
             return Ok(Vec::new());
         };
         let bytes = self.read_attr(drive, data, UPCASE_BYTES)?;
-        let mut units = Vec::with_capacity(bytes.len() / 2);
+        let mut units = Vec::new();
+        units
+            .try_reserve_exact(bytes.len() / 2)
+            .map_err(|_| FsError::BufferTooSmall)?;
         for pair in bytes.chunks_exact(2) {
             units.push(u16::from_le_bytes([pair[0], pair[1]]));
         }
         Ok(units)
+    }
+
+    fn data_attribute(
+        &self,
+        drive: &dyn BlockDevice,
+        record_number: u64,
+        record: &FileRecord,
+    ) -> Result<Option<record::Attribute>, FsError> {
+        let Some(list_attr) = record
+            .attrs
+            .iter()
+            .find(|attr| attr.kind == record::ATTR_ATTRIBUTE_LIST)
+        else {
+            return Ok(attr::data(record).cloned());
+        };
+        if let Some(non_resident) = &list_attr.non_resident {
+            if non_resident.data_size > MAX_ATTRIBUTE_LIST_BYTES {
+                return Err(FsError::BufferTooSmall);
+            }
+        }
+        if let Some(value) = &list_attr.resident {
+            if value.len() as u64 > MAX_ATTRIBUTE_LIST_BYTES {
+                return Err(FsError::BufferTooSmall);
+            }
+        }
+        let list_bytes = self.read_attr(drive, list_attr, MAX_ATTRIBUTE_LIST_BYTES)?;
+        let entries = attr::parse_list(&list_bytes)?;
+        let mut segments = Vec::new();
+        let mut total_runs = 0usize;
+        for attr in &record.attrs {
+            if attr.kind == record::ATTR_DATA && attr.name.is_empty() {
+                add_segment(&mut segments, &mut total_runs, attr.clone())?;
+            }
+        }
+        let mut visited: Vec<(u64, u64)> = Vec::new();
+        visited
+            .try_reserve_exact(MAX_DATA_EXTENSIONS)
+            .map_err(|_| FsError::BufferTooSmall)?;
+        for entry in &entries {
+            if entry.kind != record::ATTR_DATA || !entry.name.is_empty() {
+                continue;
+            }
+            if entry.record == record_number {
+                continue;
+            }
+            if visited.contains(&(entry.record, entry.lowest_vcn)) {
+                continue;
+            }
+            if visited.len() >= MAX_DATA_EXTENSIONS {
+                return Err(FsError::BufferTooSmall);
+            }
+            visited.push((entry.record, entry.lowest_vcn));
+            let mut raw = self.mft.read_record(drive, self.part_start, entry.record)?;
+            let extension = record::parse(&mut raw, self.boot.bytes_per_sector)?;
+            if extension.base_ref & NODE_RECORD_MASK != record_number
+                || (extension.base_ref >> 48) as u16 != record.sequence
+                || !extension.is_in_use()
+            {
+                return Err(FsError::Corrupt);
+            }
+            if entry.sequence != 0 && extension.sequence != entry.sequence {
+                return Err(FsError::NotFound);
+            }
+            for attr in extension.attrs {
+                if attr.kind == record::ATTR_DATA && attr.name.is_empty() {
+                    let lowest = attr
+                        .non_resident
+                        .as_ref()
+                        .map_or(0, |data| data.lowest_vcn);
+                    if lowest == entry.lowest_vcn {
+                        add_segment(&mut segments, &mut total_runs, attr)?;
+                    }
+                }
+            }
+        }
+        if segments.is_empty() {
+            return Ok(None);
+        }
+        let merged = attr::merge_segments(&segments, self.boot.cluster_size)?;
+        let runs = merged
+            .non_resident
+            .as_ref()
+            .map_or(0, |data| data.runs.len());
+        bootlog::log(&format!(
+            "NTFS: record {} attribute list, {} data segment(s), {} run(s)\n",
+            record_number,
+            segments.len(),
+            runs
+        ));
+        Ok(Some(merged))
     }
 
     fn entries(&self, drive: &dyn BlockDevice, dir: u64) -> Result<Vec<index::IndexEntry>, FsError> {
@@ -248,6 +352,32 @@ impl Ntfs {
     }
 }
 
+fn add_segment(
+    segments: &mut Vec<record::Attribute>,
+    total_runs: &mut usize,
+    segment: record::Attribute,
+) -> Result<(), FsError> {
+    if segments.len() >= MAX_DATA_SEGMENTS {
+        return Err(FsError::BufferTooSmall);
+    }
+    let runs = segment
+        .non_resident
+        .as_ref()
+        .map_or(0, |data| data.runs.len());
+    let next_runs = total_runs
+        .checked_add(runs)
+        .ok_or(FsError::BufferTooSmall)?;
+    if next_runs > attr::MAX_MERGED_RUNS {
+        return Err(FsError::BufferTooSmall);
+    }
+    if segments.try_reserve(1).is_err() {
+        return Err(FsError::BufferTooSmall);
+    }
+    segments.push(segment);
+    *total_runs = next_runs;
+    Ok(())
+}
+
 fn upcase_unit(unit: u16, table: &[u16]) -> u16 {
     match table.get(unit as usize) {
         Some(value) => *value,
@@ -328,7 +458,8 @@ impl FileSystem for Ntfs {
         drive: &dyn BlockDevice,
         entry: &FsEntry,
     ) -> Result<Box<dyn FileReader>, FsError> {
-        let record = self.record(drive, node_record(entry.node))?;
+        let record_number = node_record(entry.node);
+        let record = self.record(drive, record_number)?;
         let sequence = node_sequence(entry.node);
         if sequence != 0 && record.sequence != sequence {
             return Err(FsError::NotFound);
@@ -336,7 +467,9 @@ impl FileSystem for Ntfs {
         if record.base_ref != 0 {
             return Err(FsError::UnsupportedFeature);
         }
-        let reader = file::NtfsReader::open(&record, self.part_start, self.part_total, &self.boot)?;
+        let data = self.data_attribute(drive, record_number, &record)?;
+        let reader =
+            file::NtfsReader::open(data.as_ref(), self.part_start, self.part_total, &self.boot)?;
         Ok(Box::new(reader))
     }
 }

@@ -5,6 +5,7 @@ use core::fmt;
 pub enum SamplerError {
     Empty,
     Temperature(f32),
+    TopP(f32),
     TopK(usize),
     RepeatPenalty(f32),
 }
@@ -15,6 +16,9 @@ impl fmt::Display for SamplerError {
             Self::Empty => write!(f, "logits are empty"),
             Self::Temperature(value) => {
                 write!(f, "temperature {value} is not a finite non-negative number")
+            }
+            Self::TopP(value) => {
+                write!(f, "top-p {value} is not a finite number in (0, 1]")
             }
             Self::TopK(value) => write!(f, "top-k must be at least 1, got {value}"),
             Self::RepeatPenalty(value) => {
@@ -27,6 +31,7 @@ impl fmt::Display for SamplerError {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Sampler {
     temperature: f32,
+    top_p: Option<f32>,
     top_k: Option<usize>,
     state: u64,
     repeat_penalty: f32,
@@ -43,11 +48,20 @@ impl Sampler {
         }
         Ok(Self {
             temperature,
+            top_p: None,
             top_k,
             state: seed | 1,
             repeat_penalty: 1.0,
             repeat_last: 0,
         })
+    }
+
+    pub fn with_top_p(mut self, top_p: f32) -> Result<Self, SamplerError> {
+        if !(top_p.is_finite() && top_p > 0.0 && top_p <= 1.0) {
+            return Err(SamplerError::TopP(top_p));
+        }
+        self.top_p = Some(top_p);
+        Ok(self)
     }
 
     pub fn with_repeat_penalty(mut self, penalty: f32, last: usize) -> Result<Self, SamplerError> {
@@ -81,7 +95,11 @@ impl Sampler {
             return;
         }
         let start = history.len().saturating_sub(self.repeat_last);
-        for &id in &history[start..] {
+        let recent = &history[start..];
+        for (index, &id) in recent.iter().enumerate() {
+            if recent[..index].contains(&id) {
+                continue;
+            }
             let Some(value) = logits.get_mut(id as usize) else {
                 continue;
             };
@@ -110,8 +128,11 @@ impl Sampler {
         if candidates.is_empty() {
             return Err(SamplerError::Empty);
         }
-        if let Some(k) = self.top_k {
+        let top_p = self.top_p.filter(|top_p| *top_p < 1.0);
+        if self.top_k.is_some() || top_p.is_some() {
             candidates.sort_unstable_by(|left, right| right.1.total_cmp(&left.1));
+        }
+        if let Some(k) = self.top_k {
             candidates.truncate(k);
         }
 
@@ -124,6 +145,20 @@ impl Sampler {
             let weight = libm::expf((*value - max) * scale) as f64;
             *value = weight as f32;
             total += weight;
+        }
+        if let Some(top_p) = top_p {
+            let cutoff = f64::from(top_p) * total;
+            let mut kept_total = 0f64;
+            let mut keep = 0usize;
+            for (_, weight) in &candidates {
+                kept_total += f64::from(*weight);
+                keep += 1;
+                if kept_total >= cutoff {
+                    break;
+                }
+            }
+            candidates.truncate(keep.max(1));
+            total = kept_total;
         }
 
         let threshold = self.next_unit() as f64 * total;
@@ -264,7 +299,15 @@ mod tests {
         let mut logits = [3.0, 1.0];
         sampler.penalize(&mut logits, &[0, 1, 1]);
         assert_eq!(logits[0], 3.0);
-        assert_eq!(logits[1], 0.25);
+        assert_eq!(logits[1], 0.5);
+        let wide = Sampler::new(0.0, None, 1)
+            .expect("sampler")
+            .with_repeat_penalty(2.0, 3)
+            .expect("penalty");
+        let mut logits = [4.0, 2.0];
+        wide.penalize(&mut logits, &[0, 0, 1]);
+        assert_eq!(logits[0], 2.0);
+        assert_eq!(logits[1], 1.0);
     }
 
     #[test]
@@ -273,6 +316,39 @@ mod tests {
         let mut logits = [3.0, -3.0];
         sampler.penalize(&mut logits, &[0, 1]);
         assert_eq!(logits, [3.0, -3.0]);
+    }
+
+    #[test]
+    fn top_p_keeps_only_the_nucleus() {
+        let mut sampler = Sampler::new(1.0, None, 9)
+            .expect("sampler")
+            .with_top_p(0.5)
+            .expect("top-p");
+        let logits = [10.0, 0.0, 0.0, 0.0];
+        for _ in 0..64 {
+            assert_eq!(sampler.pick(&logits).expect("pick"), 0);
+        }
+        let mut combined = Sampler::new(1.0, Some(2), 9)
+            .expect("sampler")
+            .with_top_p(0.99)
+            .expect("top-p");
+        let logits = [5.0, 4.0, 3.0, 2.0, 1.0];
+        for _ in 0..64 {
+            let picked = combined.pick(&logits).expect("pick");
+            assert!(picked <= 1, "picked {picked}");
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_top_p() {
+        let base = Sampler::new(1.0, None, 0).expect("sampler");
+        assert_eq!(base.with_top_p(0.0), Err(SamplerError::TopP(0.0)));
+        assert_eq!(base.with_top_p(1.5), Err(SamplerError::TopP(1.5)));
+        assert!(matches!(
+            base.with_top_p(f32::NAN),
+            Err(SamplerError::TopP(value)) if value.is_nan()
+        ));
+        assert!(base.with_top_p(1.0).is_ok());
     }
 
     #[test]

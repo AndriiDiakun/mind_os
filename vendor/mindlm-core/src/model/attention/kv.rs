@@ -1,6 +1,6 @@
-use alloc::vec;
 use alloc::vec::Vec;
 
+use crate::model::{zeroed_f32, zeroed_u16};
 use crate::quant::half::{encode_f16, f16};
 
 pub(super) enum KvCache {
@@ -15,17 +15,28 @@ pub(super) enum KvCache {
 }
 
 impl KvCache {
-    pub(super) fn new(layers: usize, capacity: usize, kv_dim: usize, half: bool) -> Self {
+    pub(super) fn new(layers: usize, capacity: usize, kv_dim: usize, half: bool) -> Option<Self> {
+        let len = capacity.checked_mul(kv_dim)?;
         if half {
-            Self::Half {
-                keys: vec![vec![0u16; capacity * kv_dim]; layers],
-                values: vec![vec![0u16; capacity * kv_dim]; layers],
+            let mut keys = Vec::new();
+            let mut values = Vec::new();
+            keys.try_reserve_exact(layers).ok()?;
+            values.try_reserve_exact(layers).ok()?;
+            for _ in 0..layers {
+                keys.push(zeroed_u16(len)?);
+                values.push(zeroed_u16(len)?);
             }
+            Some(Self::Half { keys, values })
         } else {
-            Self::Full {
-                keys: vec![vec![0.0; capacity * kv_dim]; layers],
-                values: vec![vec![0.0; capacity * kv_dim]; layers],
+            let mut keys = Vec::new();
+            let mut values = Vec::new();
+            keys.try_reserve_exact(layers).ok()?;
+            values.try_reserve_exact(layers).ok()?;
+            for _ in 0..layers {
+                keys.push(zeroed_f32(len)?);
+                values.push(zeroed_f32(len)?);
             }
+            Some(Self::Full { keys, values })
         }
     }
 

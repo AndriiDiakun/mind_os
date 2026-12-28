@@ -125,6 +125,10 @@ fn probe_caps() {
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
+    println!(
+        "{}",
+        mindos_common::version::label("hello", mindos_user::versions::HELLO)
+    );
     println!("hello from user mode");
     for step in 0..3 {
         println!("step {}", step);

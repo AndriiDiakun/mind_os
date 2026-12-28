@@ -231,9 +231,11 @@ pub enum Msg {
     AboutThanksHeader,
     AboutSourcePrefix,
     AboutBuildPrefix,
+    AboutAppPrefix,
     AboutCopyright,
     InfoTitlePrefix,
     InfoBuildPrefix,
+    InfoAppPrefix,
     InfoArch,
     InfoStorage,
     InfoHeapPrefix,
@@ -344,6 +346,7 @@ pub enum Msg {
     ProgressLoad,
     ProgressCopy,
     ProgressPrepare,
+    ProgressUnload,
     ProgressIn,
     HelpRam,
     UsageRam,
@@ -359,10 +362,19 @@ pub enum Msg {
     ChatLoadedPrefix,
     ChatLoadedSuffix,
     ChatLoadFailed,
+    ChatBadOption,
+    ChatBenchConflict,
     ChatNeedsMemory,
     ChatAvailableMemory,
     ChatContextLimited,
     ChatContext,
+    ChatContextMore,
+    ChatThinkingOn,
+    ChatThinkingOff,
+    ChatThinkingEnable,
+    ChatThinkingAlways,
+    ChatThinkingFixed,
+    ChatThinkingNotSupported,
     ChatTokens,
     ChatYou,
     ChatAi,
@@ -384,6 +396,9 @@ pub enum Msg {
     ChatContextFull,
     ChatReset,
     ChatLogFailed,
+    ChatContextInvalid,
+    ChatContextMax,
+    ChatContextOverflow,
     HelpChat,
     UsageChat,
 }
@@ -2157,6 +2172,13 @@ pub fn text(msg: Msg, lang: Lang) -> &'static str {
                 "Build  : "
             }
         }
+        Msg::AboutAppPrefix => {
+            if uk {
+                "Застосунок : "
+            } else {
+                "App    : "
+            }
+        }
         Msg::AboutCopyright => {
             if uk {
                 "Автор: Андрій Дякун, 2026"
@@ -2176,6 +2198,13 @@ pub fn text(msg: Msg, lang: Lang) -> &'static str {
                 "Збірка       : "
             } else {
                 "Build        : "
+            }
+        }
+        Msg::InfoAppPrefix => {
+            if uk {
+                "Застосунок   : "
+            } else {
+                "User app     : "
             }
         }
         Msg::InfoArch => {
@@ -2754,6 +2783,13 @@ pub fn text(msg: Msg, lang: Lang) -> &'static str {
                 "preparing"
             }
         }
+        Msg::ProgressUnload => {
+            if uk {
+                "вивантаження моделі, зачекайте"
+            } else {
+                "unloading model, please wait"
+            }
+        }
         Msg::ProgressIn => {
             if uk {
                 "за"
@@ -2859,6 +2895,20 @@ pub fn text(msg: Msg, lang: Lang) -> &'static str {
                 "Failed to load the model"
             }
         }
+        Msg::ChatBadOption => {
+            if uk {
+                "Неправильний параметр chat"
+            } else {
+                "Invalid chat option"
+            }
+        }
+        Msg::ChatBenchConflict => {
+            if uk {
+                "--bench не можна поєднувати з параметрами семплінгу"
+            } else {
+                "--bench cannot be combined with sampling options"
+            }
+        }
         Msg::ChatNeedsMemory => {
             if uk {
                 "потрібно пам'яті:"
@@ -2885,6 +2935,55 @@ pub fn text(msg: Msg, lang: Lang) -> &'static str {
                 "Підтримуваний контекст:"
             } else {
                 "Supported context:"
+            }
+        }
+        Msg::ChatContextMore => {
+            if uk {
+                "Більший контекст:"
+            } else {
+                "For more context:"
+            }
+        }
+        Msg::ChatThinkingOn => {
+            if uk {
+                "Мислення: увімкнено"
+            } else {
+                "Thinking: on"
+            }
+        }
+        Msg::ChatThinkingOff => {
+            if uk {
+                "Мислення: вимкнено"
+            } else {
+                "Thinking: off"
+            }
+        }
+        Msg::ChatThinkingEnable => {
+            if uk {
+                "Увімкнути мислення:"
+            } else {
+                "Enable thinking:"
+            }
+        }
+        Msg::ChatThinkingAlways => {
+            if uk {
+                "Мислення: завжди увімкнене"
+            } else {
+                "Thinking: always on"
+            }
+        }
+        Msg::ChatThinkingFixed => {
+            if uk {
+                "Ця модель завжди думає, вимкнути не можна"
+            } else {
+                "This model always thinks and cannot turn it off"
+            }
+        }
+        Msg::ChatThinkingNotSupported => {
+            if uk {
+                "Мислення: не підтримується"
+            } else {
+                "Thinking: not supported"
             }
         }
         Msg::ChatTokens => {
@@ -3034,18 +3133,39 @@ pub fn text(msg: Msg, lang: Lang) -> &'static str {
                 "Could not open or write the chat log"
             }
         }
+        Msg::ChatContextInvalid => {
+            if uk {
+                "Обмеження контексту має бути щонайменше 1 токен."
+            } else {
+                "The context limit must be at least 1 token."
+            }
+        }
+        Msg::ChatContextMax => {
+            if uk {
+                "Модель підтримує щонайбільше"
+            } else {
+                "The model supports at most"
+            }
+        }
+        Msg::ChatContextOverflow => {
+            if uk {
+                "Розмір контексту не підтримується."
+            } else {
+                "The context size is not supported."
+            }
+        }
         Msg::HelpChat => {
             if uk {
-                "запустити локальну модель (chat <модель> [--log <файл>])"
+                "запустити локальну модель (chat <модель> [-c N] [--think] [--log <файл>] [--bench] [--temp F] [--top-p F] [--top-k N] [--seed N] [--repeat-penalty F] [--repeat-last-n N])"
             } else {
-                "run a local model (chat <model> [--log <file>])"
+                "run a local model (chat <model> [-c N] [--think] [--log <file>] [--bench] [--temp F] [--top-p F] [--top-k N] [--seed N] [--repeat-penalty F] [--repeat-last-n N])"
             }
         }
         Msg::UsageChat => {
             if uk {
-                "використання: chat <модель> [--log <файл>]"
+                "використання: chat <модель> [-c N] [--think] [--log <файл>] [--bench] [--temp F] [--top-p F] [--top-k N] [--seed N] [--repeat-penalty F] [--repeat-last-n N]"
             } else {
-                "usage: chat <model> [--log <file>]"
+                "usage: chat <model> [-c N] [--think] [--log <file>] [--bench] [--temp F] [--top-p F] [--top-k N] [--seed N] [--repeat-penalty F] [--repeat-last-n N]"
             }
         }
     }

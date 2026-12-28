@@ -70,6 +70,7 @@ pub(super) unsafe fn scores_group7_avx2(
     keys: &[u16],
     key_offset: usize,
     kv_dim: usize,
+    start: usize,
     len: usize,
     capacity: usize,
     scores: &mut [f32],
@@ -82,7 +83,7 @@ pub(super) unsafe fn scores_group7_avx2(
     let q4 = q3.add(head_dim);
     let q5 = q4.add(head_dim);
     let q6 = q5.add(head_dim);
-    for token in 0..len {
+    for token in start..len {
         let key_ptr = keys.as_ptr().add(token * kv_dim + key_offset);
         let mut s0 = _mm256_setzero_ps();
         let mut s1 = _mm256_setzero_ps();
@@ -123,6 +124,7 @@ pub(super) unsafe fn accumulate_group7_avx2(
     values: &[u16],
     value_offset: usize,
     kv_dim: usize,
+    start: usize,
     len: usize,
     capacity: usize,
     scores: &[f32],
@@ -137,7 +139,7 @@ pub(super) unsafe fn accumulate_group7_avx2(
         let mut a4 = _mm256_setzero_ps();
         let mut a5 = _mm256_setzero_ps();
         let mut a6 = _mm256_setzero_ps();
-        for token in 0..len {
+        for token in start..len {
             let value = load_half8(value_base.add(token * kv_dim));
             let base = first_head * capacity + token;
             a0 = _mm256_fmadd_ps(_mm256_set1_ps(scores[base]), value, a0);

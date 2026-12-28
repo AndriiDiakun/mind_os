@@ -72,8 +72,8 @@ impl Table {
         }
     }
 
-    pub fn claim(&mut self, allow_root: bool) -> Option<Claim> {
-        let index = self.next_ready(self.cursor, allow_root)?;
+    pub fn claim(&mut self, allow_root: bool, allow_user: bool) -> Option<Claim> {
+        let index = self.next_ready(self.cursor, allow_root, allow_user)?;
         if self.slots[index].process.is_none() || self.slots[index].files.is_none() {
             return None;
         }
@@ -239,13 +239,17 @@ impl Table {
             .any(|slot| slot.status == Status::Ready && (allow_root || slot.pid != ROOT_PID))
     }
 
-    fn next_ready(&self, after: u32, allow_root: bool) -> Option<usize> {
+    fn next_ready(&self, after: u32, allow_root: bool, allow_user: bool) -> Option<usize> {
         let mut first = None;
         for (index, slot) in self.slots.iter().enumerate() {
             if slot.status != Status::Ready {
                 continue;
             }
-            if !allow_root && slot.pid == ROOT_PID {
+            if slot.pid == ROOT_PID {
+                if !allow_root {
+                    continue;
+                }
+            } else if !allow_user {
                 continue;
             }
             if slot.pid > after {

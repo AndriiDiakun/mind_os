@@ -9,6 +9,21 @@ logs from real hardware. The user-facing overview is in [README](../README.md).
 - [PAPER](PAPER.md) — technical report on the design and evaluation.
 - [REPRODUCE](REPRODUCE.md) — how to build, run and reproduce every published number.
 
+## Contents
+
+- [Repository layout](#repository-layout)
+- [Boot sequence](#boot-sequence)
+- [Memory and paging](#memory-and-paging)
+- [Interrupts, timers and CPU state](#interrupts-timers-and-cpu-state)
+- [Storage and filesystems](#storage-and-filesystems)
+- [Input devices](#input-devices)
+- [USB stack](#usb-stack)
+- [Ring 3 user space](#ring-3-user-space)
+- [Terminal, logs and diagnostics](#terminal-logs-and-diagnostics)
+- [MindLM inference engine](#mindlm-inference-engine)
+- [Installing to an internal ESP](#installing-to-an-internal-esp)
+- [QEMU stand and tests](#qemu-stand-and-tests)
+
 ## Repository layout
 
 ```
@@ -34,6 +49,11 @@ mind_os/
 ├── run.py                 # Build and test console
 └── Cargo.toml             # Workspace and kernel dependencies
 ```
+
+Build identity comes from `build_support/build_stamp.rs` (`<hash>[-dirty] <UTC>`), passed to the kernel
+and the Ring 3 programs. `user/src/versions.rs` stores an independent SemVer for `chat`, `shell`,
+`init`, `hello` and `session`; an OS version bump does not change app versions. `chat --version`,
+the chat log header and `info`/`about` show them.
 
 ## Boot sequence
 
@@ -104,7 +124,7 @@ failures also switches to recovery.
   Cyrillic names. Directory order and `ls` column layout are shared between filesystems and the
   terminal.
 - Filesystem support: FAT16/FAT32 read/write with LFN, exFAT read/write with allocation bitmap and
-  up-case table, NTFS read-only with MFT records, runlists and index entries. MBR and GPT partition
+  up-case table, NTFS read-only with MFT records, `$ATTRIBUTE_LIST` extension records, runlists and index entries. MBR and GPT partition
   tables, ESP/recovery/MSR/basic-data classification and volume labels are parsed in
   `fs::partition` and `fs::partition_label`.
 - Drive probing is bounded by budgets and read limits so a slow or dead medium cannot block the
@@ -146,8 +166,9 @@ failures also switches to recovery.
 - `user` is a separate `#![no_std]` crate built for the hard-float SSE2 target
   `x86_64-mindos-none`. It uses a bump allocator over `brk` with mark/reset boundaries.
 - The ELF64 PIE loader validates program headers, relocations, W^X permissions and address ranges
-  before mapping a process. Each process has its own address space, heap, stack (256 KiB), file
-  table, working directory, FPU state and capability set.
+  before mapping a process, and places PIE images in one of 16,777,216 4 KiB-aligned slots in the
+  64 GiB image window (24 bits of TSC-derived entropy). Each process has its own address space,
+  heap, stack (256 KiB), file table, working directory, FPU state and capability set.
 - Syscalls enter through `syscall`/`sysret` and expose files, directories, processes
   (`spawn`/`wait`/`exec`), memory (`brk`, anonymous `mmap`, `mmap_file`/`map_fill`), terminal
   control, input events, language, reboot, and read-only system queries. Capabilities gate
@@ -164,8 +185,9 @@ failures also switches to recovery.
 ## Terminal, logs and diagnostics
 
 - The terminal has a dashboard mode and a transcript mode, EN/UK message catalogues, line editing
-  (cursor movement, Home/End, Backspace/Delete in the middle of a line), a pager, the full-screen
-  editor, mouse support, unique command history and a chat prompt. The boot screen shows the four stages
+  (cursor movement, Home/End, Backspace/Delete in the middle of a line), a pager with mouse selection,
+  the full-screen editor, a shared clipboard in `terminal/clipboard.rs`, mouse support, unique command
+  history and a chat prompt. The boot screen shows the four stages
   and can display the live boot journal while Shift is held. After boot the `hud` theme draws the
   official dark cyan glow background and HUD corner brackets defined in `common/src/palette.rs` and
   `docs/DESIGN.md`; `theme classic` switches to the flat original palette and solid background,
@@ -185,29 +207,85 @@ failures also switches to recovery.
 
 ## MindLM inference engine
 
-- `vendor/mindlm-core` is a `no_std` crate with `libm` as its only dependency. It parses single-file
-  GGUF v3 metadata and tensors, implements byte-level BPE with the `gpt2`/`qwen2` tokenizer, and
-  runs dense `qwen2` models with F32/F16/BF16, Q4_0, Q5_0, Q8_0, Q4_K or Q6_K tensors. MoE, SSM,
-  hybrid architectures and other tokenizer pre-tokenizers are rejected before weight loading.
+### Model families
+
+- **Qwen2 / Qwen2.5-Coder** (`qwen2`): half-split RoPE and ChatML.
+- **Qwen3** (`qwen3`): half-split RoPE, per-head q/k RMSNorm and hybrid thinking through the ChatML
+  `\n\n` block; thinking is off by default and `--think` enables it.
+- **Llama 3.2** (`llama`): adjacent-pair RoPE, Llama 3 prompt headers and Llama 3 RoPE scaling from
+  `llama3` metadata or older `rope_freqs.weight` factors.
+- **Gemma 3 4B** (`gemma3`): separate query/key/value head widths, per-head q/k RMSNorm,
+  post-attention and post-FFN RMSNorm, GeGLU tanh, scaled embeddings, tied output weights,
+  local/global RoPE with linear scaling, a 6-layer sliding-window pattern and the Gemma 3 user/model
+  turn format. Vision tensors `v.*`/`mm.*` in multimodal files are ignored, so chat is text-only.
+- **Mistral/Ministral** (`llama`): `[INST]`/`[/INST]` template, `</s>` stops and an optional system
+  message folded into the first user turn.
+- **SmolLM2** (`llama`): ChatML template with the model's default system message.
+- **DeepSeek-R1-Distill** (`qwen2`): `<｜begin▁of▁sentence｜>`, `<｜User｜>`, `<｜Assistant｜>` and
+  `<｜end▁of▁sentence｜>` chat format; the model generates its own thinking block.
+- **Phi-4** (`phi3`): fused `attn_qkv` and `ffn_up` tensors through zero-copy row ranges, Silu,
+  half-split RoPE and the `<|im_start|>role<|im_sep|>content<|im_end|>` chat format.
+
+`vendor/mindlm-core` is a `no_std` crate with `libm` as its only dependency. It parses single-file
+GGUF v3 metadata and tensors with checked sizes, bounded arrays, strings, tensor and metadata counts,
+validated alignment and special-token ids inside the vocabulary. Byte-level BPE covers
+`gpt2`/`qwen2`, `gpt2`/`deepseek-r1-qwen` and `gpt2`/`llama-bpe` (NFC), `gpt2`/`dbrx` (no NFC and
+whitespace stripping around special tokens to match Phi-4), `gpt2`/`smollm` (no NFC, GPT-2 Digits and
+ByteLevel pre-tokenizer, skipping byte symbols absent from the SmolLM2 vocabulary) and
+`gpt2`/`tekken` (no NFC, case-aware Tekken pre-tokenizer with whole-token lookup before BPE merging);
+SentencePiece SPM handles `llama`/`default`. Supported tensor types are F32, F16, BF16, Q4_0, Q5_0,
+Q8_0, Q4_K, Q5_K and Q6_K. MoE, SSM, hybrid architectures, other tokenizer pre-tokenizers and split
+GGUF files are rejected before weight loading.
+
+### Compute and memory
+
 - SIMD tiers are selected at runtime: AVX2 with FMA/F16C, SSE4.1/AVX1, and scalar. The AVX2 tier
-  also provides per-32-block int8 activation quantization (`maddubs`/`madd`) for Q4_0, Q5_0, Q8_0,
-  Q4_K and Q6_K; CPUs without AVX2 use the float kernels.
+  provides per-32-block int8 activation quantization (`maddubs`/`madd`) for Q4_0, Q5_0, Q8_0, Q4_K,
+  Q5_K and Q6_K; CPUs without AVX2 use the float kernels.
 - Ring 3 maps the model file read-only with `mmap_file`/`map_fill` (2 MiB pages above 2 MiB) and
-  the model borrows the tensor bytes directly. Before the weights are mapped, the GGUF metadata,
-  architecture config and tokenizer are read through the streaming file source; unsupported models
-  fail immediately without loading their tensors. A single `PreparedInput` scratch buffer is reused
-  across projections per token, prefill uses strided outputs, and the KV cache is sized from free
-  memory. On AVX2 CPUs the KV cache stores 16-bit floats with hardware F16C conversion; older CPUs
-  keep the 32-bit cache. Attention traverses the cache by KV head so each key/value is loaded once
-  per GQA group; AVX2/FMA dot, value accumulation and vectorized softmax are used on AVX2 CPUs. The
-  attention code is split into cache, SIMD kernel and softmax modules. `chat` supports `-v`,
-  `-n N`, `--ids`, `--log FILE`, Esc cancellation and a Reset/exit prompt. System programs are stored
-  in `APPS` on the boot volume as `.mxe` files; for a plain name the loader checks `APPS` first, then
-  the current folder and the boot root, while explicit paths are read directly. The `.mxe` file is
-  still ELF inside, and `.elf` files load when named explicitly.
-- The engine is single-threaded today. The architecture, measurements and limitations are
-  documented in [PAPER](PAPER.md), [MEASUREMENTS](MEASUREMENTS.md) and [REPRODUCE](REPRODUCE.md);
-  the tested model files and hardware list are in README.
+  borrows tensor bytes directly. Before weights are mapped, GGUF metadata, architecture config and
+  tokenizer are read through the streaming file source, so unsupported models fail without loading
+  their tensors.
+- A single `PreparedInput` scratch buffer is reused across projections per token and prefill uses
+  strided output writes. The KV cache starts at 2048 tokens for fast loading and is fitted lower when
+  free memory or the 32 GiB Ring 3 heap is short; `-c N`/`--ctx N` raises or lowers it up to the
+  model's GGUF `context_length` and available memory, and values above the limit are rejected with a
+  clear message. A hint under the loaded model shows the active context, model limit and the command
+  to increase it.
+- On AVX2 CPUs the KV cache stores 16-bit floats with hardware F16C conversion; older CPUs keep the
+  32-bit cache. Attention traverses the cache by KV head so each key/value is loaded once per GQA
+  group, using AVX2/FMA dot, value accumulation and vectorized softmax on AVX2 CPUs. The attention
+  code is split into cache, SIMD kernel and softmax modules.
+- When a process exits with at least 128 MiB of 4 KiB-mapped memory (for example an 18 GiB KV cache),
+  `ProgramMemory` drop starts the localized `UNLOAD` progress kind before freeing pages; the terminal
+  input row draws the unloading label with animated dots and elapsed seconds until teardown completes.
+  With application processors online, CPU0 runs only the root process and child processes run on APs,
+  so the terminal loop keeps repainting during teardown.
+
+### Chat and sampling
+
+- Chat prompt and stop markers come from the shared `ChatFormat` in `mindlm-core`, chosen from
+  `tokenizer.chat_template` markers with the architecture table as fallback.
+  `ChatFormat::thinking_mode` distinguishes optional thinking (Qwen3), always-on thinking (DeepSeek)
+  and no thinking hint (other formats).
+- The sampler supports temperature, top-k and top-p nucleus filtering and applies repetition penalty
+  once per distinct token. `ChatFormat` supplies each model's recommended sampling profile, while
+  `--bench` selects the deterministic greedy profile; the chat log header records effective
+  parameters.
+- Typographic punctuation missing from the terminal font is mapped to ASCII only in the chat display
+  stream, leaving saved logs unchanged. The model module is split into architecture, config, context,
+  error, layer, forward, batch, fixtures and test files.
+- `chat` supports `-v`, `-n N`, `-c N`, `--think`, `--ids`, `--log FILE`, `--version`, Esc
+  cancellation and a Reset/exit prompt.
+
+### Programs and limits
+
+System programs are stored in `APPS` on the boot volume as `.mxe` files. For a plain name the loader
+checks `APPS` first, then the current folder and the boot root; explicit paths are read directly. The
+`.mxe` file is still ELF inside, and `.elf` files load when named explicitly. The engine is
+single-threaded today; architecture, measurements and limitations are in [PAPER](PAPER.md),
+[MEASUREMENTS](MEASUREMENTS.md) and [REPRODUCE](REPRODUCE.md), and tested models and hardware are in
+[README](../README.md).
 
 ## Installing to an internal ESP
 
@@ -229,7 +307,7 @@ in one session; firmware NVRAM is not persistent with the default `-bios OVMF.fd
   waits for `BOOT.LOG` and verifies the FAT chain. The stand attaches an ATA whole-disk FAT32
   volume, an AHCI disk and an NVMe disk with marker files and 64-bit signatures. USB uses xHCI;
   EHCI, UHCI and OHCI paths are covered by separate QEMU configurations.
-- `python run.py check` runs formatting, clippy, workspace tests and the `no_std` UEFI check.
+- `python run.py --check` runs `cargo check` for the `x86_64-unknown-uefi` target.
   `python -m pytest tests/` runs Python tooling tests and host unit tests compiled with `rustc
   --test` for pure modules (math, layout, line editing, partitions, filesystem parsers, USB/OHCI,
   HID and ACPI helpers).

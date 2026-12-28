@@ -54,24 +54,46 @@ python run.py --dist              # dist/: mindos_usb.img, mindos_usb.zip, BOOTX
 
 ## 5. Reproduce the measured numbers
 
-The full protocol, raw runs and limitations are in `docs/MEASUREMENTS.md`. The current-version table
-in `docs/PAPER.md` was measured on Mind OS 1.0.1, `mindlm-host` and Ollama 0.40.25; the archived
-0.1.32 campaign and earlier battery-disconnected MacBook runs are kept as historical data there. The
-1.0.0 release adds a faster Q5_0 kernel for the 0.5B model; the archived 0.1.32 0.5B figures are
-conservative for it.
+The full protocol, raw runs and limitations are in `docs/MEASUREMENTS.md`. The 1.0.1 campaign table
+in `docs/PAPER.md` was measured on Mind OS 1.0.1, `mindlm-host` and Ollama 0.40.25; earlier
+battery-disconnected MacBook runs and pilot observations are kept there as historical data. The
+1.0.0 release adds a faster Q5_0 kernel for the 0.5B model. MindLM 1.1.0 adds new model families,
+tokenizers, sampling profiles and input hardening; the 1.1.0 tree has not been re-measured across
+all campaign machines. A 1.1.0 control check on the i5-11400F (Windows host, fresh Linux host and
+bare-metal Mind OS) is recorded in `docs/MEASUREMENTS.md`; the Mind OS control used a lowercase
+`rust` prompt, so it is a cross-check rather than a replacement campaign.
 
 **Inference.** Copy the model file to the boot volume, then run five measured answers after one
 warm-up, with the 128-token cap and `reset` between runs:
 
 ```text
-chat QWEN.GGUF -v -n 128
-chat QWEN.GGUF -v -n 128 --ids
-chat QWEN.GGUF -v -n 128 --ids --log LOGS\RUN1.TXT
+chat QWEN.GGUF --temp 0 --top-p 1.0 --seed 42 --repeat-penalty 1.3 --repeat-last-n 96 -v -n 128
+chat QWEN.GGUF --temp 0 --top-p 1.0 --seed 42 --repeat-penalty 1.3 --repeat-last-n 96 -v -n 128 --ids
+chat QWEN.GGUF --temp 0 --top-p 1.0 --seed 42 --repeat-penalty 1.3 --repeat-last-n 96 -v -n 128 --ids --log LOGS\RUN1.TXT
 ```
 
-`-v` prints the prefill time, generated tokens and tokens-per-second line under each answer. One core
-is used by design. The tested models are Qwen2.5-Coder-0.5B-Instruct Q4_K_M and
-Qwen2.5-Coder-7B-Instruct Q4_K_M; the 7B file needs exFAT or NTFS because it is larger than 4 GiB.
+`-v` prints the prefill time, generated tokens and tokens-per-second line under each answer. The table
+in `docs/PAPER.md` is the Mind OS 1.0.1 campaign, where these settings were the fixed defaults. On a
+current build temperature 0 still makes decoding greedy, so the model's top-k and top-p settings do not
+affect selection, and the explicit flags above reproduce the 1.0.1 sampling configuration.
+`--bench` instead forces deterministic greedy decoding (temperature 0, top-p 1.0, no top-k, seed 42
+and no repetition penalty) for comparable new runs; it does not reproduce the 1.0.1 campaign penalty.
+Without any sampling flags `chat` uses each model's recommended sampling defaults, which can be
+overridden with `--temp F`, `--top-p F`, `--top-k N`, `--seed N`, `--repeat-penalty F` and
+`--repeat-last-n N`. The repetition penalty applies once per distinct token in current builds, unlike
+the 1.0.1 campaign build, so exact token ids near ties can differ. One core is used by design. The tested models are Qwen2.5-Coder-0.5B-Instruct Q4_K_M,
+Qwen2.5-Coder-7B-Instruct Q4_K_M, Llama 3.2 1B Instruct Q4_K_M, SmolLM2 1.7B Instruct Q4_K_M,
+Gemma 3 4B Instruct Q4_K_M, Ministral 8B Instruct Q4_K_M, Qwen3 4B Q4_K_M,
+DeepSeek-R1-Distill-Qwen-7B Q4_K_M and Phi 4 Q4_K_M; the 7B and 8B files need exFAT or
+NTFS because they are larger than 4 GiB, and Llama 3.2 is verified from a fragmented NTFS file as
+well. Every listed model has a host engine check; Llama 3.2, SmolLM2 1.7B, Gemma 3 4B, Ministral 8B,
+Qwen3 4B, DeepSeek-R1-Distill-Qwen-7B and Phi 4 also have live Mind OS checks recorded in
+`docs/MEASUREMENTS.md`.
+`chat` starts with a 2048-token context for fast loading, shows a hint for increasing it, and
+`-c N` sets a larger or smaller context up to the model's supported limit and available memory.
+Models with optional thinking start with thinking off and `--think` enables it. The loaded model
+prints whether thinking is on and the command to enable it. DeepSeek always thinks and cannot turn it
+off; other models without thinking report that thinking is not supported.
 `--ids` prints the generated token ids for the A/B equivalence check. `--log` writes one block per turn
 with the prompt, response, prefill, generated tokens, speed, context and ids; create the folder first
 with `mkdir LOGS`.
@@ -149,7 +171,7 @@ on demand. A bug report is most useful with `BOOT.LOG` and the machine model.
 | Platform | What was verified |
 |---|---|
 | QEMU/OVMF | Primary bench: boot, disks, FAT, USB, UI, copies, chat |
-| MSI B560M-A Pro, Core i5-11400 | Boot, keyboard, mouse, USB sticks, hot-plug, `chat` 31.1 tokens/s on 0.5B and 3.4 on 7B (Mind OS 1.0.1; current Linux host 32.8/3.5 and Windows host 31.2/3.4) |
+| MSI B560M-A Pro, Core i5-11400F | Boot, keyboard, mouse, USB sticks, hot-plug, `chat` 31.1 tokens/s on 0.5B and 3.4 on 7B (Mind OS 1.0.1; current Linux host 32.8/3.5 and Windows host 31.2/3.4) |
 | ASUS Prime B450M-A II, Ryzen 5 5500 | Boot, keyboard, mouse, USB stick, `chat` 31.7 tokens/s on 0.5B and 3.9 on 7B (Mind OS 1.0.1) |
 | ASUS Q505U, Core i5-8250U | Boot, xHCI, USB stick, USB keyboard and mouse, I2C HID touchpad, NVMe, `chat` 19.8 tokens/s on 0.5B and 2.2 on 7B (Mind OS 1.0.1) |
 | MacBook Pro Late 2011, Core i7-2760QM | Boot, graphics, log, built-in keyboard and trackpad; shell, Ring 3 programs, editor, file creation; Qwen2.5-Coder on the SSE4.1/float path (Mind OS 0.5B 5.02 and 7B 0.37 tokens/s; Linux host 6.01 and 0.45 tokens/s) |
@@ -163,13 +185,20 @@ valuable contribution.
   in `docs/MEASUREMENTS.md`. Session drift and Ollama variance are material.
 - Laptop results depend on firmware power policy; Mind OS requests the highest performance state when
   the firmware exposes it, but thermal limits still apply.
-- The current-version matrix covers Windows/Linux host and Ollama validation on i5-11400, Q505U,
+- The 1.0.1 campaign matrix covers Windows/Linux host and Ollama validation on i5-11400F, Q505U,
   Ryzen 5 5500 and MacBook Pro Late 2011 in `docs/MEASUREMENTS.md`.
 - The same-engine host/OS difference is small and changes sign: the Windows host is faster on
-  Q505U, mixed on i5-11400 (the Linux host leads Mind OS), and Mind OS is faster on Ryzen; several
+  Q505U, mixed on i5-11400F (the Linux host leads Mind OS), and Mind OS is faster on Ryzen; several
   differences are comparable to recorded session drift, so this is an observed platform-dependent
   environment difference, not a measured OS cost.
 - Every Ollama request set `num_gpu: 0` and `num_thread: 1` (see the reference command above).
   The saved JSON logs do not echo a separate backend/GPU flag; prefill used a 37-token templated
   prompt versus a 16-token prompt for MindLM; 7B Ollama generated 128 tokens while MindLM stopped
   at EOS after 126. A controlled memory table and raw log archive remain future work.
+- Provenance limits of the 1.0.1 campaign: raw machine logs are not included in the repository;
+  the Windows host compiler version and flags were not logged; the Linux host binary sizes and
+  SHA-256 values were not recorded separately; the saved Ollama logs have no backend/GPU flag and
+  no `ollama ps` snapshot; the exact upstream model revision, bundled llama.cpp commit and some
+  active CPU frequencies and temperatures were not logged. For future series record
+  `rustc -Vv`, `cargo --version`, the built binary SHA-256 and size, the model SHA-256, and
+  `ollama ps` or the server log with each machine's environment notes.

@@ -7,12 +7,12 @@ use mindlm_core::model::Model;
 use mindlm_core::source::TensorSource;
 use mindlm_core::tokenizer::Tokenizer;
 
-use crate::chatml;
+use crate::chatml::ChatFormat;
 use crate::load;
 
 pub struct Options {
     pub top: usize,
-    pub chatml: bool,
+    pub chat: bool,
     pub json: bool,
     pub stdin: bool,
     pub text: String,
@@ -57,8 +57,10 @@ fn print_logits<S: TensorSource>(
             "give a prompt on the command line or pass --stdin",
         ));
     }
-    let wrapped = if options.chatml {
-        chatml::prompt(None, &text)
+    let wrapped = if options.chat {
+        ChatFormat::from_gguf(gguf)
+            .map_err(|error| error.to_string())?
+            .prompt(None, &text)
     } else {
         text
     };

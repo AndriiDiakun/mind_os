@@ -4,6 +4,7 @@ use embedded_graphics::pixelcolor::Rgb888;
 use crate::kernel::fs::{FsError, OpenFile, VfsManager};
 use crate::kernel::ui::Metrics;
 use crate::kernel::utils::text::wrap_px;
+use super::clipboard;
 use super::theme;
 
 const FILE_CHUNK: usize = 4096;
@@ -14,6 +15,13 @@ pub enum PagerState {
     Eof,
     Binary,
     Error(FsError),
+}
+
+#[derive(Clone)]
+pub struct PageLine {
+    pub text: String,
+    pub color: Rgb888,
+    pub continuation: bool,
 }
 
 enum FeedResult {
@@ -81,6 +89,7 @@ struct FilePager {
     line: String,
     width_px: i32,
     pending_spaces: u8,
+    line_continuation: bool,
     input: [u8; FILE_CHUNK],
     input_pos: usize,
     input_len: usize,
@@ -99,6 +108,7 @@ impl FilePager {
             line: String::new(),
             width_px: 0,
             pending_spaces: 0,
+            line_continuation: false,
             input: [0; FILE_CHUNK],
             input_pos: 0,
             input_len: 0,
@@ -140,15 +150,21 @@ impl FilePager {
         }
     }
 
-    fn flush_line(&mut self, page: &mut Vec<(String, Rgb888)>) {
-        page.push((core::mem::take(&mut self.line), theme::text()));
+    fn flush_line(&mut self, page: &mut Vec<PageLine>, continuation: bool) {
+        page.push(PageLine {
+            text: core::mem::take(&mut self.line),
+            color: theme::text(),
+            continuation,
+        });
         self.width_px = 0;
     }
 
-    fn push_char(&mut self, ch: char, page: &mut Vec<(String, Rgb888)>) {
+    fn push_char(&mut self, ch: char, page: &mut Vec<PageLine>) {
         let advance = self.metrics.terminal_char_w(ch).max(0);
         if self.width_px + advance > self.max_px && !self.line.is_empty() {
-            self.flush_line(page);
+            let continuation = self.line_continuation;
+            self.flush_line(page, continuation);
+            self.line_continuation = true;
         }
         self.line.push(ch);
         self.width_px += advance;
@@ -157,7 +173,7 @@ impl FilePager {
     fn next_page(
         &mut self,
         vfs: &VfsManager,
-        page: &mut Vec<(String, Rgb888)>,
+        page: &mut Vec<PageLine>,
         page_len: usize,
     ) -> PagerState {
         while page.len() < page_len {
@@ -178,7 +194,9 @@ impl FilePager {
                     break;
                 }
                 FeedResult::Char('\n') => {
-                    self.flush_line(page);
+                    let continuation = self.line_continuation;
+                    self.flush_line(page, continuation);
+                    self.line_continuation = false;
                     if page.len() >= page_len {
                         break;
                     }
@@ -203,7 +221,9 @@ impl FilePager {
                 if page.len() >= page_len {
                     return PagerState::Running;
                 }
-                self.flush_line(page);
+                let continuation = self.line_continuation;
+                self.flush_line(page, continuation);
+                self.line_continuation = false;
             }
             if page.len() < page_len {
                 return PagerState::Eof;
@@ -220,17 +240,21 @@ enum TextKind {
 }
 
 struct TextPager {
-    lines: Vec<(String, Rgb888)>,
+    lines: Vec<PageLine>,
     next: usize,
     kind: TextKind,
 }
 
 impl TextPager {
     fn new(lines: Vec<(String, Rgb888)>, metrics: Metrics, max_px: i32, kind: TextKind) -> Self {
-        let mut wrapped: Vec<(String, Rgb888)> = Vec::new();
+        let mut wrapped: Vec<PageLine> = Vec::new();
         for (line, color) in lines {
             for text in wrap_px(&line, max_px, &|ch| metrics.terminal_char_w(ch)) {
-                wrapped.push((text, color));
+                wrapped.push(PageLine {
+                    text,
+                    color,
+                    continuation: false,
+                });
             }
         }
         Self {
@@ -240,7 +264,7 @@ impl TextPager {
         }
     }
 
-    fn next_page(&mut self, page: &mut Vec<(String, Rgb888)>, page_len: usize) -> PagerState {
+    fn next_page(&mut self, page: &mut Vec<PageLine>, page_len: usize) -> PagerState {
         while page.len() < page_len {
             if self.next >= self.lines.len() {
                 return PagerState::Eof;
@@ -252,9 +276,12 @@ impl TextPager {
     }
 
     fn all_text(&self) -> String {
-        let mut text = String::new();
-        for (line, _) in &self.lines {
-            text.push_str(line);
+        let mut text = clipboard::join_rows(
+            self.lines
+                .iter()
+                .map(|line| (line.text.as_str(), line.continuation)),
+        );
+        if !self.lines.is_empty() {
             text.push('\n');
         }
         text
@@ -315,7 +342,7 @@ impl Pager {
     pub fn next_page(
         &mut self,
         vfs: &VfsManager,
-        page: &mut Vec<(String, Rgb888)>,
+        page: &mut Vec<PageLine>,
         page_len: usize,
     ) -> PagerState {
         match &mut self.kind {

@@ -8,7 +8,6 @@ mod generate;
 mod inspect;
 mod load;
 mod logits;
-mod microbench;
 mod prompt;
 mod scan;
 mod stops;
@@ -21,6 +20,8 @@ use std::process::ExitCode;
 use mindlm_core::gguf::TensorType;
 use mindlm_core::quant::{set_int8_kinds, set_level, Level};
 
+const MAX_MAX_TOKENS: usize = 1 << 20;
+
 const USAGE: &str = "usage:
   mindlm-host inspect <model.gguf> [--tensors]
   mindlm-host scan <model.gguf>
@@ -28,12 +29,11 @@ const USAGE: &str = "usage:
   mindlm-host dequant <model.gguf> <tensor> [--raw <file>]
   mindlm-host tensor <model.gguf> <tensor> [--row N | --rows N]
   mindlm-host tokenize <model.gguf> [--json] [--tokens] [--stdin] [--batch] [text...]
-  mindlm-host logits <model.gguf> [--top N] [--chatml] [--json] [--stdin] [text...]
-  mindlm-host microbench [--kind q4_0|q5_0|q8_0|q4_k|q6_k|all] [--mib N] [--runs N] [--passes N]
-  mindlm-host chat <model.gguf> [--max-tokens N] [--temperature F] [--top-k N]
+  mindlm-host logits <model.gguf> [--top N] [--chat] [--json] [--stdin] [text...]
+  mindlm-host chat <model.gguf> [--max-tokens N] [--temperature F] [--top-p F] [--top-k N]
                  [--repeat-penalty F] [--repeat-last-n N] [--seed N] [--system TEXT]
                  [--stop TOKEN] [--ctx N] [--dialog] [--raw] [--stdin]
-                 [--prompt-file PATH] [--ids] [text...]";
+                 [--prompt-file PATH] [--ids] [--think] [text...]";
 
 fn main() -> ExitCode {
     if let Err(message) = select_backend().and_then(|()| select_int8()) {
@@ -72,10 +72,6 @@ fn main() -> ExitCode {
             },
             None => missing_path(),
         },
-        Some("microbench") => match microbench::parse(args) {
-            Ok(options) => microbench::run(&options),
-            Err(message) => usage_error(&message),
-        },
         Some("chat") => match args.next() {
             Some(path) => match chat_options(args) {
                 Ok(options) => chat::run(Path::new(&path), &options),
@@ -111,6 +107,7 @@ fn select_int8() -> Result<(), String> {
         TensorType::Q5_0,
         TensorType::Q8_0,
         TensorType::Q4K,
+        TensorType::Q5K,
         TensorType::Q6K,
     ];
     let Ok(text) = std::env::var("MINDOS_LM_INT8") else {
@@ -202,7 +199,7 @@ fn tokenize_options<I: Iterator<Item = String>>(args: I) -> tokenize::Options {
 fn logits_options<I: Iterator<Item = String>>(args: I) -> Result<logits::Options, String> {
     let mut options = logits::Options {
         top: 5,
-        chatml: false,
+        chat: false,
         json: false,
         stdin: false,
         text: String::new(),
@@ -217,7 +214,7 @@ fn logits_options<I: Iterator<Item = String>>(args: I) -> Result<logits::Options
                     .parse()
                     .map_err(|_| format!("--top needs a number, got {value}"))?;
             }
-            "--chatml" => options.chatml = true,
+            "--chat" | "--chatml" => options.chat = true,
             "--json" => options.json = true,
             "--stdin" => options.stdin = true,
             other => words.push(other.to_string()),
@@ -231,11 +228,12 @@ fn chat_options<I: Iterator<Item = String>>(args: I) -> Result<chat::Options, St
     let mut options = chat::Options {
         max_tokens: 16,
         temperature: 0.0,
+        top_p: None,
         top_k: None,
         seed: 42,
         repeat_penalty: 1.0,
         repeat_last_n: 64,
-        ctx: 2048,
+        ctx: None,
         system: None,
         prompt_file: None,
         stop: Vec::new(),
@@ -243,6 +241,7 @@ fn chat_options<I: Iterator<Item = String>>(args: I) -> Result<chat::Options, St
         stdin: false,
         ids: false,
         dialog: false,
+        think: false,
         text: String::new(),
     };
     let mut words: Vec<String> = Vec::new();
@@ -251,15 +250,27 @@ fn chat_options<I: Iterator<Item = String>>(args: I) -> Result<chat::Options, St
         match arg.as_str() {
             "--max-tokens" => {
                 let value = next_value(&mut args, "--max-tokens")?;
-                options.max_tokens = value
+                let parsed: usize = value
                     .parse()
                     .map_err(|_| format!("--max-tokens needs a number, got {value}"))?;
+                if parsed > MAX_MAX_TOKENS {
+                    return Err(format!("--max-tokens must be at most {MAX_MAX_TOKENS}"));
+                }
+                options.max_tokens = parsed;
             }
             "--temperature" => {
                 let value = next_value(&mut args, "--temperature")?;
                 options.temperature = value
                     .parse()
                     .map_err(|_| format!("--temperature needs a number, got {value}"))?;
+            }
+            "--top-p" => {
+                let value = next_value(&mut args, "--top-p")?;
+                options.top_p = Some(
+                    value
+                        .parse()
+                        .map_err(|_| format!("--top-p needs a number, got {value}"))?,
+                );
             }
             "--top-k" => {
                 let value = next_value(&mut args, "--top-k")?;
@@ -289,9 +300,10 @@ fn chat_options<I: Iterator<Item = String>>(args: I) -> Result<chat::Options, St
             }
             "--ctx" => {
                 let value = next_value(&mut args, "--ctx")?;
-                options.ctx = value
+                let parsed: usize = value
                     .parse()
                     .map_err(|_| format!("--ctx needs a number, got {value}"))?;
+                options.ctx = Some(parsed);
             }
             "--system" => options.system = Some(next_value(&mut args, "--system")?),
             "--prompt-file" => {
@@ -302,6 +314,7 @@ fn chat_options<I: Iterator<Item = String>>(args: I) -> Result<chat::Options, St
             "--raw" => options.raw = true,
             "--stdin" => options.stdin = true,
             "--ids" => options.ids = true,
+            "--think" => options.think = true,
             other => words.push(other.to_string()),
         }
     }
@@ -324,4 +337,25 @@ fn missing_path() -> ExitCode {
     eprintln!("missing model path");
     eprintln!("{USAGE}");
     ExitCode::from(2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_excessive_max_tokens() {
+        let too_many = vec![
+            String::from("--max-tokens"),
+            (MAX_MAX_TOKENS + 1).to_string(),
+            String::from("hello"),
+        ];
+        assert!(chat_options(too_many.into_iter()).is_err());
+        let allowed = vec![
+            String::from("--max-tokens"),
+            String::from("16"),
+            String::from("hello"),
+        ];
+        assert!(chat_options(allowed.into_iter()).is_ok());
+    }
 }

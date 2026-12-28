@@ -5,7 +5,7 @@ abstract: >-
   Experimental 64-bit operating system written from scratch in Rust: its own
   UEFI bootloader, a no_std kernel running in Ring 0 with SMP and Ring 3
   processes, FAT16/32 and exFAT with write support, read-only NTFS,
-  ATA/AHCI/NVMe block drivers, a from-scratch USB stack (UHCI/EHCI/xHCI) with
+  ATA/AHCI/NVMe block drivers, a from-scratch USB stack (UHCI/OHCI/EHCI/xHCI) with
   HID and mass-storage support, HID over I2C touchpads, and MindLM - the
   author's own no_std language-model inference engine that runs GGUF models in
   Ring 3 with zero-copy weights and AVX2 kernels.
@@ -17,12 +17,12 @@ type: software
 license: GPL-3.0-only
 repository-code: "https://github.com/AndriiDiakun/mind_os"
 url: "https://github.com/AndriiDiakun/mind_os"
-version: 1.0.1
-date-released: 2026-12-25
+version: 1.1.0
+date-released: 2026-12-28
 identifiers:
   - type: doi
     value: 10.5281/zenodo.25349304
-    description: Zenodo archive of Mind OS 1.0.0 (latest archived release; 1.0.1 not yet archived)
+    description: Zenodo archive of Mind OS 1.0.0 (latest archived release; 1.1.0 not yet archived)
   - type: doi
     value: 10.5281/zenodo.25349303
     description: Zenodo concept DOI (all versions)

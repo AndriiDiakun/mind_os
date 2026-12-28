@@ -2,6 +2,7 @@ use alloc::format;
 use mindos_common::i18n::{text, Lang, Msg};
 use mindos_common::style::Style;
 use mindos_common::theme::ThemeKind;
+use mindos_common::version;
 
 use crate::{build_info, keys, reboot, shutdown, theme_get, theme_set};
 
@@ -29,18 +30,24 @@ fn layout_label(id: u64) -> &'static str {
     }
 }
 
-pub fn info(lang: Lang) {
+pub fn info(lang: Lang, app: &str, app_version: &str) {
     let mut buffer = [0u8; BUILD_LIMIT];
-    let (version, stamp) = build_lines(&mut buffer);
-    output::prefixed(Style::Success, Msg::InfoTitlePrefix, version, lang);
+    let (kernel_version, stamp) = build_lines(&mut buffer);
+    output::prefixed(Style::Success, Msg::InfoTitlePrefix, kernel_version, lang);
     output::prefixed(Style::Text, Msg::InfoBuildPrefix, stamp, lang);
+    output::prefixed(
+        Style::Text,
+        Msg::InfoAppPrefix,
+        &version::label(app, app_version),
+        lang,
+    );
     output::message(Style::Text, Msg::InfoArch, lang);
     output::message(Style::Text, Msg::InfoStorage, lang);
     output::message(Style::Text, Msg::InfoInput, lang);
     output::message(Style::Text, Msg::InfoLicense, lang);
 }
 
-pub fn about(lang: Lang) {
+pub fn about(lang: Lang, app: &str, app_version: &str) {
     output::message(Style::Success, Msg::AboutTagline, lang);
     output::message(Style::Text, Msg::AboutCopyright, lang);
     output::message(Style::Text, Msg::AboutLicense, lang);
@@ -62,6 +69,12 @@ pub fn about(lang: Lang) {
     let mut buffer = [0u8; BUILD_LIMIT];
     let (_, stamp) = build_lines(&mut buffer);
     output::prefixed(Style::Text, Msg::AboutBuildPrefix, stamp, lang);
+    output::prefixed(
+        Style::Text,
+        Msg::AboutAppPrefix,
+        &version::label(app, app_version),
+        lang,
+    );
 }
 
 pub fn theme_command(rest: &str, lang: Lang) {

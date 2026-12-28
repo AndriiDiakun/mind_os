@@ -548,8 +548,8 @@ pub fn execute_command(
                 CommandOutput::StartLogPager { lines }
             }
         }
-        Command::Bench => return bench(vfs, parts.get(1).copied()),
-        Command::Gguf => return gguf_command(vfs, &parts, progress),
+        Command::Bench => bench(vfs, parts.get(1).copied()),
+        Command::Gguf => gguf_command(vfs, &parts, progress),
         Command::Usb => {
             if parts.get(1).copied() == Some("bench") {
                 return bench(vfs, parts.get(2).copied());
