@@ -26,6 +26,6 @@ impl Credit {
 pub const THANKS: &[Credit] = &[Credit {
     name_en: "Andrii Diakun",
     name_uk: "Андрій Дякун",
-    role_en: "Creator and lead developer",
-    role_uk: "засновник і головний розробник",
+    role_en: "Creator, architect and sole developer",
+    role_uk: "творець, архітектор і єдиний розробник",
 }];

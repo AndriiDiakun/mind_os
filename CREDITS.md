@@ -1,11 +1,10 @@
 # Credits
 
-Mind OS is an independent research project created and maintained by **Andrii Diakun** — Creator
-and lead developer.
+Mind OS is an independent research project conceived, designed and maintained by **Andrii Diakun** — creator, architect and sole developer.
 
 ## Special thanks
 
-- **Andrii Diakun** — Creator and lead developer.
+- **Andrii Diakun** — creator, architect and sole developer.
 
 ## Contributors
 

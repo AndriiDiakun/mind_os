@@ -8,6 +8,8 @@ Technical report, December 2026. Version 1.1.0 (the controlled comparison tables
 
 Author technical report; not peer-reviewed.
 
+**Author contributions.** Andrii Diakun defined the system architecture, requirements and correctness criteria, designed and developed the implementation of Mind OS and MindLM, and reviewed and verified it: logic, integration between components, testing and analysis of the system's actual behaviour, including error handling, edge cases and whether each algorithm performs the task it was designed for. He carried out the measurements and wrote this report. Community bug reports and accepted ideas are credited in CREDITS.md. The author is responsible for the final result.
+
 **Scope note.** "AI-native" in the title names the long-term architectural goal described in the vision; this report evaluates the currently implemented bare-metal system and its LLM inference engine, with measured limits stated in Section 7.
 
 Source code: https://github.com/AndriiDiakun/mind_os

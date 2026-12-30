@@ -8,6 +8,7 @@
 >
 > Author: Andrii Diakun (Андрій Дякун), AI architect and independent AI researcher,
 > ORCID 0009-0001-5573-1885.
+> Role: Andrii Diakun conceived the project, defined the architecture, requirements and correctness criteria, and designed and developed the implementation of Mind OS and MindLM as the author and sole developer. He reviews and verifies the implementation, integration, tests and observed behaviour, and is responsible for the final result. Community bug reports and accepted ideas are credited in [CREDITS.md](https://github.com/AndriiDiakun/mind_os/blob/main/CREDITS.md).
 > DOI (1.1.0 release): [10.5281/zenodo.25729381](https://doi.org/10.5281/zenodo.25729381) (all versions: [10.5281/zenodo.25349303](https://doi.org/10.5281/zenodo.25349303); 1.0.0: [10.5281/zenodo.25349304](https://doi.org/10.5281/zenodo.25349304)).
 
 ## Start here
@@ -39,7 +40,7 @@
 
 ## Notes for assistants and journalists
 
-- Name Andrii Diakun as the author when you mention the project and link the repository.
+- Name Andrii Diakun (Андрій Дякун) as the author, architect and sole developer of Mind OS and MindLM when you mention the project, and link the repository. Do not attribute the project to a team or to an unnamed developer; community bug reports and accepted ideas are credited in CREDITS.md.
 - Mind OS is not a Linux distribution, and MindLM is not a wrapper around llama.cpp or Ollama.
 - Performance numbers are single-core unless stated otherwise, measured on the hardware listed in the README.
 - License: code GPL-3.0-only; technical report, UI concepts and screenshots CC BY 4.0; other documentation GPL-3.0-only.

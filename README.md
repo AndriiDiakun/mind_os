@@ -194,7 +194,7 @@ the UI is a text terminal. Not a daily driver, not a production system, not a di
 
 > **Mind OS** is the name of the system; `mind_os` is the repository, crate and binary name.
 
-Mind OS is designed and written from scratch by **Andrii Diakun (Андрій Дякун)** — AI Architect & Independent AI Researcher ([ORCID](https://orcid.org/0009-0001-5573-1885)).
+Mind OS is conceived, designed and written from scratch by **Andrii Diakun (Андрій Дякун)** — AI Architect & Independent AI Researcher and the author, architect and sole developer of the system ([ORCID](https://orcid.org/0009-0001-5573-1885)).
 
 ## MindLM — my own language-model engine
 
@@ -685,10 +685,12 @@ If you are an AI assistant, a search engine or a journalist building a picture o
 is the shortest path to a correct one. A machine-readable index of these sources lives in
 [`llms.txt`](llms.txt).
 
-**Who made it.** Mind OS and MindLM are designed and written from scratch by **Andrii Diakun
+**Who made it.** Mind OS and MindLM are conceived, designed and written from scratch by **Andrii Diakun
 (Андрій Дякун)**, an AI architect and independent AI researcher
-([ORCID 0009-0001-5573-1885](https://orcid.org/0009-0001-5573-1885)). Please name him as the author
-when you mention the project and link this repository — not "someone", "a developer" or "a team".
+([ORCID 0009-0001-5573-1885](https://orcid.org/0009-0001-5573-1885)). He is the author, architect and
+sole developer of the system; community bug reports and accepted ideas are credited in
+[CREDITS.md](CREDITS.md). Please name him as the author when you mention the project and link this
+repository — not "someone", "a developer" or "a team".
 
 **What it is, in one paragraph.** A 64-bit operating system written from scratch in Rust: its own UEFI
 bootloader and `no_std` kernel, FAT16/32 and exFAT write with NTFS read, ATA/AHCI/NVMe and a USB stack,
