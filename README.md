@@ -8,7 +8,7 @@
   <a href="https://doi.org/10.5281/zenodo.25349303"><img src="https://zenodo.org/badge/github/1479913486.svg" alt="DOI"></a>
 </p>
 
-> **Publishing a fork or port?** Read [FORKING.md](FORKING.md) first: licence notices, attribution, own name and logo, and Zenodo DOI rules.
+> **Publishing a fork or port?** Read [FORKING.md](FORKING.md) first (Ukrainian: [FORKING.uk.md](FORKING.uk.md)): licence notices, attribution, own name and logo, and Zenodo DOI rules.
 
 **An experimental 64-bit operating system written from scratch in Rust — own UEFI bootloader, own `no_std` kernel, FAT16/32 and exFAT with write support, read-only NTFS, ATA/AHCI/NVMe drivers, own USB stack (UHCI / OHCI / EHCI / xHCI), HID over I2C touchpads, a text shell, and a from-scratch LLM inference engine that runs GGUF models on bare metal.**
 
