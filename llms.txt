@@ -24,6 +24,7 @@
 - [Reproducing](https://github.com/AndriiDiakun/mind_os/blob/main/docs/REPRODUCE.md): build, run in QEMU, and repeat the measurement procedure with the included host harness.
 - [Citation](https://github.com/AndriiDiakun/mind_os/blob/main/CITATION.cff): how to cite the project.
 - [Credits](https://github.com/AndriiDiakun/mind_os/blob/main/CREDITS.md): the creator and accepted community contributors.
+- [Forking and attribution](https://github.com/AndriiDiakun/mind_os/blob/main/FORKING.md): licence notices, own name and logo, attribution, technical report credit and Zenodo DOI rules for forks and ports.
 
 ## MindLM
 

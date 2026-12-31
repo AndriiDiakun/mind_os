@@ -33,6 +33,8 @@ presented as the original project or use the name "Mind OS" as its own.
 `mind_os` is the technical identifier of the same project: the repository, the
 crate and the EFI binary. It is not a second name and does not weaken the mark.
 
+Forks, ports and attribution expectations are described in FORKING.md.
+
 Third-party components
 ----------------------
 

@@ -242,10 +242,11 @@ GGUF files are rejected before weight loading.
 - SIMD tiers are selected at runtime: AVX2 with FMA/F16C, SSE4.1/AVX1, and scalar. The AVX2 tier
   provides per-32-block int8 activation quantization (`maddubs`/`madd`) for Q4_0, Q5_0, Q8_0, Q4_K,
   Q5_K and Q6_K; CPUs without AVX2 use the float kernels.
-- Ring 3 maps the model file read-only with `mmap_file`/`map_fill` (2 MiB pages above 2 MiB) and
-  borrows tensor bytes directly. Before weights are mapped, GGUF metadata, architecture config and
-  tokenizer are read through the streaming file source, so unsupported models fail without loading
-  their tensors.
+- Ring 3 reserves the model mapping with `mmap_file`, fills it from the file in chunks with `map_fill`
+  (2 MiB pages above 2 MiB), and borrows tensor bytes directly; the full model is resident in RAM
+  before inference and there is no second weight copy or eviction path. Before weights are mapped,
+  GGUF metadata, architecture config and tokenizer are read through the streaming file source, so
+  unsupported models fail without loading their tensors.
 - A single `PreparedInput` scratch buffer is reused across projections per token and prefill uses
   strided output writes. The KV cache starts at 2048 tokens for fast loading and is fitted lower when
   free memory or the 32 GiB Ring 3 heap is short; `-c N`/`--ctx N` raises or lowers it up to the

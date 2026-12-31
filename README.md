@@ -8,6 +8,8 @@
   <a href="https://doi.org/10.5281/zenodo.25349303"><img src="https://zenodo.org/badge/github/1479913486.svg" alt="DOI"></a>
 </p>
 
+> **Publishing a fork or port?** Read [FORKING.md](FORKING.md) first: licence notices, attribution, own name and logo, and Zenodo DOI rules.
+
 **An experimental 64-bit operating system written from scratch in Rust — own UEFI bootloader, own `no_std` kernel, FAT16/32 and exFAT with write support, read-only NTFS, ATA/AHCI/NVMe drivers, own USB stack (UHCI / OHCI / EHCI / xHCI), HID over I2C touchpads, a text shell, and a from-scratch LLM inference engine that runs GGUF models on bare metal.**
 
 One file on a FAT32 stick — and a computer with no installed operating system boots into Mind OS: from that point the system works directly with the CPU, memory, storage and USB devices, with no Windows, Linux or any other OS underneath.
@@ -206,8 +208,7 @@ What it already does:
 
 - reads GGUF v3 files — metadata, tensor table, byte-level BPE and SentencePiece tokenizers,
   F32/F16/BF16/Q4_0/Q5_0/Q8_0/Q4_K/Q5_K/Q6_K tensors — through Mind OS's own FAT/exFAT/NTFS/USB stack;
-- maps the model into a Ring 3 process and borrows the tensor bytes from that mapping, so no
-  separate weight copy is allocated; memory use is the mapped file plus KV cache and runtime buffers;
+- maps the model file read-only into a Ring 3 process, fills the mapping from disk before inference and borrows the tensor bytes from it, so no separate weight copy is allocated; memory use is the mapped file plus KV cache and runtime buffers;
 - runs the forward pass with AVX2/FMA kernels, including 8-bit integer kernels on modern CPUs for
   faster answers, an `sse4.1` tier for older CPUs and a scalar fallback, keeps a compact 16-bit KV
   cache starting at 2048 tokens for fast loading (auto-fitted lower when memory is short, with
@@ -217,9 +218,7 @@ What it already does:
   never executed.
 
 Inference is single-threaded and CPU-only today: there is no GPU or NPU backend. The 0.5B model is
-a 379 MiB file and the 7B model is a 4.68 GB (4.36 GiB) file, mapped read-only with KV cache and
-runtime buffers added in RAM; the 7B model was tested on an 8 GB MacBook Pro Late 2011 and larger
-machines.
+a 379 MiB file and the 7B model is a 4.68 GB (4.36 GiB) file, loaded fully into RAM (mapped read-only, with no second copy) with KV cache and runtime buffers added; the 7B model was tested on an 8 GB MacBook Pro Late 2011 and larger machines.
 
 Measured on my own machines, one core, the same model every time —
 [Qwen2.5-Coder-0.5B-Instruct Q4_K_M](https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF) (379 MiB):
@@ -538,10 +537,11 @@ EHCI, xHCI) share one state and one keymap, so any compliant keyboard behaves th
 - The parser and the shared `mindlm-core` crate are `no_std` and vendored under `vendor/`.
   The engine is MindLM, written from scratch for this OS — see the MindLM section above.
   Inference runs only in Ring 3; the kernel never reads model weights.
-- A model is mapped read-only with 2 MiB pages above 2 MiB and its tensors are borrowed from that
-  mapping, so loading copies no weights; `chat` refuses a model that cannot fit in RAM before
-  reading it, starts with a fast 2048-token context with a hint for increasing it, and `-c N` sets
-  a larger or smaller context up to the model's limit and available memory.
+- A model is mapped read-only with 2 MiB pages above 2 MiB, the mapping is filled from disk before
+  inference and its tensors are borrowed from that mapping, so no second weight copy is allocated;
+  `chat` refuses a model that cannot fit in RAM before reading it, starts with a fast 2048-token
+  context with a hint for increasing it, and `-c N` sets a larger or smaller context up to the
+  model's limit and available memory.
 - Tested models: Qwen2.5-Coder-0.5B-Instruct Q4_K_M (379 MiB), Qwen2.5-Coder-7B-Instruct
   Q4_K_M (4.68 GB / 4.36 GiB), Llama 3.2 1B Instruct Q4_K_M (807.7 MB, on the Core i5-11400F),
   SmolLM2 1.7B Instruct Q4_K_M (1.06 GB, 13.2-13.3 tokens/s on the Core i5-11400F in live Mind OS checks),
